@@ -1,5 +1,6 @@
 import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
 import { createElevatorJourney } from '../../shared/office/elevator.js'
+import { t } from '../i18n.js'
 
 export function useOfficeElevator({ building, currentId, quiet, actions, sceneApi }) {
   const [open, setOpen] = useState(false), [travel, setTravel] = useState(null)
@@ -47,26 +48,26 @@ export function ElevatorPanel({ elevator, building, currentId, sceneApi }) {
     panel.current?.querySelector('button:not(:disabled)')?.focus({ preventScroll: true })
     return () => clearInterval(timer)
   }, [sceneApi])
-  const floors = [{ id: 'lobby', number: 0, name: 'Reception & lounge', purpose: 'Building reception and shared lounge', members: [], working: 0 }, ...building.floors]
+  const floors = [{ id: 'lobby', number: 0, name: t('Reception & lounge'), purpose: t('Building reception and shared lounge'), members: [], working: 0 }, ...building.floors]
   const current = floors.find(f => f.id === currentId)
   const readout = travel && travel.phase !== 'error' ? Math.round(travel.from.number + (travel.to.number - travel.from.number) * travel.progress) : current?.number ?? 0
-  return h('aside', { className: 'of-elevator-panel', ref: panel, role: 'dialog', 'aria-label': 'Lift controls', 'aria-modal': 'false',
+  return h('aside', { className: 'of-elevator-panel', ref: panel, role: 'dialog', 'aria-label': t('Lift controls'), 'aria-modal': 'false',
     style: anchor ? { '--lift-x': `${anchor.x - 365}px`, '--lift-y': `${anchor.y - 165}px` } : undefined },
-    h('div', { className: 'of-lift-heading' }, h('h2', null, 'Lift'), h('button', { type: 'button', className: 'of-text-button', disabled: busy, onClick: elevator.close, 'aria-label': 'Leave lift' }, 'Close')),
+    h('div', { className: 'of-lift-heading' }, h('h2', null, t('Lift')), h('button', { type: 'button', className: 'of-text-button', disabled: busy, onClick: elevator.close, 'aria-label': t('Leave lift') }, t('Close'))),
     h('div', { className: 'of-lift-display', 'data-direction': travel?.direction },
       h('span', { className: 'of-lift-arrow', 'aria-hidden': true }, travel ? travel.direction === 'up' ? '↑' : '↓' : '↕'),
       h('strong', null, readout === 0 ? 'G' : `${readout}F`),
-      h('span', { role: 'status', 'aria-live': 'polite' }, travel ? `${LABELS[travel.phase]}${travel.phase === 'moving' ? ` ${travel.direction}` : ''}` : 'Choose a floor')),
+      h('span', { role: 'status', 'aria-live': 'polite' }, travel ? `${t(LABELS[travel.phase])}${travel.phase === 'moving' ? ` ${t(travel.direction)}` : ''}` : t('Choose a floor'))),
     travel?.error ? h('p', { role: 'alert', className: 'of-lift-error' }, travel.error) : null,
-    travel && !travel.error ? h('div', { className: 'of-lift-trip' }, h('span', null, `To ${travel.to.number === 0 ? 'G' : `${travel.to.number}F`} · ${travel.to.name}`),
+    travel && !travel.error ? h('div', { className: 'of-lift-trip' }, h('span', null, t('To {floor} · {name}', { floor: travel.to.number === 0 ? 'G' : `${travel.to.number}F`, name: travel.to.name })),
       h('div', { className: 'of-lift-shaft', 'aria-hidden': true }, h('i')),
       h('progress', { 'aria-label': 'Lift trip progress', max: 1, value: travel.progress })) : null,
-    h('nav', { className: 'of-lift-stops', 'aria-label': 'Lift destinations' }, floors.map(floor => h('button', { key: floor.id, type: 'button', className: 'of-lift-stop',
+    h('nav', { className: 'of-lift-stops', 'aria-label': t('Lift destinations') }, floors.map(floor => h('button', { key: floor.id, type: 'button', className: 'of-lift-stop',
       disabled: busy || floor.id === currentId || Boolean(travel), 'aria-current': floor.id === currentId ? 'location' : undefined,
       onClick: () => elevator.select(floor.id) },
     h('span', { className: 'of-lift-number' }, floor.number === 0 ? 'G' : `${floor.number}F`),
-    h('span', null, h('strong', null, floor.name), h('small', null, floor.purpose),
-      h('small', null, floor.number === 0 ? 'Reception' : `${floor.members.length} teammates · ${floor.working} working`)),
+      h('span', null, h('strong', null, floor.name), h('small', null, floor.purpose),
+      h('small', null, floor.number === 0 ? t('Reception') : t('{count} teammates · {working} working', { count: floor.members.length, working: floor.working }))),
     h('span', { className: 'of-lift-stop-mark', 'aria-hidden': true }, floor.id === currentId ? '●' : '→')))))
 }
 

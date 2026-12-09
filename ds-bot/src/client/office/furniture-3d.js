@@ -1,6 +1,13 @@
 import { ARCH, makeChair, makePlant } from './model-kit.js'
+import { t } from '../i18n.js'
 
 export function createFurnitureModels(kit) {
+  const labels = []
+  const text = (parent, key, ...args) => {
+    const label = kit.text(parent, t(key), ...args)
+    labels.push(() => label.userData?.setText?.(t(key)))
+    return label
+  }
   const screenMap = kit.texture(512, 320, ctx => {
     ctx.fillStyle = '#192b3a'; ctx.fillRect(0, 0, 512, 320)
     ctx.fillStyle = '#2f475a'; ctx.fillRect(0, 0, 512, 26); ctx.fillRect(0, 26, 98, 294)
@@ -48,7 +55,7 @@ export function createFurnitureModels(kit) {
     else for (let x = 13; x < width - 8; x += 19) kit.box(root, x, 15, 10, 18, 4, 16, '#acb9af', 1.5)
     kit.box(root, width - 13, 23, 5, 10, 10, 4, '#cbb798', 1.5).rotation.z = -.2
   }
-  return function furniture(parent, fixture) {
+  const furniture = function furniture(parent, fixture) {
     const { x, y: z, width: w, height: d, kind } = fixture
     const root = kit.group(parent, x, 0, z)
     root.userData.fixtureId = fixture.id
@@ -83,7 +90,7 @@ export function createFurnitureModels(kit) {
       if (fixture.direction === 'up') board.rotation.y = Math.PI
       kit.box(board, 0, 38, 0, w, 42, 3, ARCH.steel, 1)
       kit.box(board, 0, 38, 2, w - 4, 38, .4, '#e3eee8', .4)
-      kit.text(board, 'GROUP CONVERSATION', 0, 45, 2.4, 110, '#426d79', '#e3eee8')
+      text(board, 'GROUP CONVERSATION', 0, 45, 2.4, 110, '#426d79', '#e3eee8')
       for (let i = 0; i < 3; i++) kit.box(board, -20, 34 - i * 5, 2.5, 70 - i % 2 * 16, 1.3, .2, '#89a4a0')
       kit.box(board, 0, 17, 4, w - 8, 1.5, 8, ARCH.steel, .4)
     }
@@ -126,7 +133,7 @@ export function createFurnitureModels(kit) {
       } else if (kind === 'bar') {
         for (let i = 0; i < 8; i++) { kit.cylinder(root, 8 + i * 10, 35, 7, 1.8, 1.8, 10, ['#799c91', '#b08d6b', '#9bafbf'][i % 3]); kit.cylinder(root, 8 + i * 10, 42, 7, .8, .9, 4, '#a3b3a0') }
         mug(root, w - 12, 30, 8)
-      } else if (kind === 'reception') { monitor(root, w / 2, 8, .85); kit.text(root, 'RECEPTION', w / 2, 17, d + .2, 57, '#eff1ed', ARCH.woodDark); makePlant(kit, root, w - 8, 5, .35).position.y = 30 }
+      } else if (kind === 'reception') { monitor(root, w / 2, 8, .85); text(root, 'RECEPTION', w / 2, 17, d + .2, 57, '#eff1ed', ARCH.woodDark); makePlant(kit, root, w - 8, 5, .35).position.y = 30 }
       else { kit.box(root, 18, 30.4, 7, 26, .5, 11, '#6e7e84', .8); kit.line(root, [18, 31, 4], [18, 40, 4], .8, '#a0afb2'); kit.line(root, [18, 40, 4], [18, 40, 10], .8, '#a0afb2'); kit.box(root, 47, 31, 7, 18, .5, 11, '#b5a07c', .3) }
     } else if (kind === 'arcade') {
       kit.box(root, w / 2, 24, d / 2, 23, 48, 18, '#526977', 1.5)
@@ -134,7 +141,7 @@ export function createFurnitureModels(kit) {
       kit.box(root, w / 2, 24, d + 3, 24, 3, 10, ARCH.steel, .6)
       kit.cylinder(root, w / 2 - 5, 27, d + 4, .4, .4, 5, ARCH.black)
       kit.sphere(root, w / 2 - 5, 29, d + 4, 1.3, 1.3, 1.3, '#c4a16b')
-      kit.text(root, 'PLAY', w / 2, 47, d + 1, 18, '#edf1e8', '#314d60')
+      text(root, 'PLAY', w / 2, 47, d + 1, 18, '#edf1e8', '#314d60')
     } else if (kind === 'exercise') {
       kit.box(root, w / 2, 3, d / 2, w - 4, 5, d - 2, '#53656c', 2)
       kit.box(root, w / 2, 6, d / 2, w - 10, 1, d - 8, '#32454b', 1)
@@ -144,4 +151,6 @@ export function createFurnitureModels(kit) {
     }
     return root
   }
+  furniture.updateLocale = () => { for (const update of labels) update() }
+  return furniture
 }

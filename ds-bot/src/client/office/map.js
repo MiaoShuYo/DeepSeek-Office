@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { mapPoint, mapViewport, mapDirection } from '../../shared/office/map.js'
-import { t } from '../i18n.js'
+import { language, t } from '../i18n.js'
+import { officeRoomDisplayName } from './display-text.js'
 
 const ROOM_COLORS = { work: '#b7cbd0', office: '#b7cbd0', cafe: '#d5c5ab', library: '#c1cdb5', arcade: '#b7c3d0', restaurant: '#d5ccb8', bar: '#c8bdcc', gym: '#b7cfc5', corridor: '#dce2d8', reception: '#d4dcd1' }
 const rectangle = value => ({ x: value.x ?? 0, y: value.y ?? 0, width: value.width ?? 8, height: value.height ?? 8 })
@@ -19,14 +20,14 @@ export function OfficeMap({ sceneApi, onRoomChange, onCameraModeChange, onRooms,
       setSnapshot(next)
       onCameraModeChange?.(next.camera?.mode ?? 'follow')
       const current = next.currentRoom ?? next.world.rooms?.find(room => next.player.x >= room.x && next.player.x <= room.x + room.width && next.player.y >= room.y && next.player.y <= room.y + room.height)
-      const name = typeof current === 'string' ? current : current?.name ?? t('Corridor')
+      const name = typeof current === 'string' ? (current === 'Corridor' ? t(current) : current) : current ? officeRoomDisplayName(current) : t('Corridor')
       roomName.current = name
       onRoomChange?.(name)
     }
     poll()
     const timer = window.setInterval(poll, 200)
     return () => window.clearInterval(timer)
-  }, [sceneApi, onRoomChange, onCameraModeChange])
+  }, [sceneApi, onRoomChange, onCameraModeChange, language()])
   const world = snapshot?.world
   const rooms = world?.rooms ?? []
   const view = snapshot?.camera?.visibleWorld
@@ -44,7 +45,7 @@ export function OfficeMap({ sceneApi, onRoomChange, onCameraModeChange, onRooms,
   }
   return h('aside', { className: 'of-map-rail', 'aria-label': t('Floor map') },
     world ? h('svg', { ref: map, className: 'of-floor-map', viewBox: `0 0 ${world.width} ${world.height}`, preserveAspectRatio: 'xMidYMid meet', role: 'application', tabIndex: 0,
-      'aria-label': 'Interactive floor map. Click or drag to inspect. Arrow keys pan; Home follows your character.',
+      'aria-label': t('Interactive floor map. Click or drag to inspect. Arrow keys pan; Home follows your character.'),
       onPointerDown: event => { if (event.button !== 0 || !pointFromPointer(event)) return; event.preventDefault(); dragging.current = true; event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId) },
       onPointerMove: event => { if (dragging.current) pointFromPointer(event, true) },
       onPointerUp: () => { dragging.current = false }, onPointerCancel: () => { dragging.current = false },
@@ -82,9 +83,9 @@ export function OfficeRoomDirectory({ sceneApi, currentRoom, onClose }) {
   return h('nav', { className: 'of-map-rooms', 'aria-label': t('Rooms on this floor') },
     !world ? h('p', { role: 'status' }, t('Opening the floor…')) : null,
     (world?.rooms ?? []).filter(room => !['corridor', 'hallway'].includes(room.kind ?? room.type)).map((room, index) => h('button', {
-      key: room.id ?? index, type: 'button', className: 'of-map-room', 'aria-current': room.name === currentRoom ? 'location' : undefined,
+      key: room.id ?? index, type: 'button', className: 'of-map-room', 'aria-current': officeRoomDisplayName(room) === currentRoom ? 'location' : undefined,
       onClick: () => pan(room.x + room.width / 2, room.y + room.height / 2),
-    }, h('span', { style: { background: ROOM_COLORS[room.kind ?? room.type] ?? '#d6dcc9' }, 'aria-hidden': true }), room.name ?? t('Room {number}', { number: index + 1 }))),
+    }, h('span', { style: { background: ROOM_COLORS[room.kind ?? room.type] ?? '#d6dcc9' }, 'aria-hidden': true }), officeRoomDisplayName(room) || t('Room {number}', { number: index + 1 }))),
     world?.elevator ? h('button', { type: 'button', className: 'of-map-room', onClick: () => pan(world.elevator.center.x, world.elevator.center.y) },
       h('span', { style: { background: '#397e78' }, 'aria-hidden': true }), t('Lift')) : null)
 }

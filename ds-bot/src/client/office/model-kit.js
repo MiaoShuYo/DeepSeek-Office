@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { language } from '../i18n.js'
 
 export const ARCH = { chalk: '#eff1ed', oak: '#b29370', woodDark: '#79614c', steel: '#48545d', black: '#26313b', blue: '#497da0', mint: '#8fa99f', leaf: '#52785d', brass: '#c6ac7c', paper: '#e8e9df' }
 
@@ -47,14 +48,24 @@ export function createModelKit() {
     return map
   }
   const text = (parent, value, x, y, z, width = 68, color = '#35434b', background = '#eff1ed') => {
-    const map = texture(512, 96, (ctx, w, h) => {
+    let canvasContext
+    const draw = textValue => {
+      const ctx = canvasContext
+      if (!ctx) return
+      const w = 512, h = 96
       ctx.fillStyle = background; ctx.fillRect(0, 0, w, h)
-      ctx.fillStyle = color; ctx.font = '500 38px Segoe UI, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-      ctx.fillText(value, w / 2, h / 2, w - 28)
-    })
+      ctx.fillStyle = color
+      ctx.font = language().startsWith('zh')
+        ? '500 38px "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", "Segoe UI", sans-serif'
+        : '500 38px Segoe UI, sans-serif'
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+      ctx.fillText(textValue, w / 2, h / 2, w - 28)
+    }
+    const map = texture(512, 96, ctx => { canvasContext = ctx; draw(value) })
     const mat = new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }); materials.set(`text:${textures.size}`, mat)
     const object = mesh(parent, geometry('plane', () => new THREE.PlaneGeometry(1, 1)), mat, x, y, z, false)
     object.scale.set(width, width * 96 / 512, 1)
+    object.userData.setText = textValue => { draw(String(textValue)); map.needsUpdate = true }
     return object
   }
   return { material, box, cylinder, sphere, line, texture, text,

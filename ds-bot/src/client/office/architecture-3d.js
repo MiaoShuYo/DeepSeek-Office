@@ -4,10 +4,12 @@ import { ARCH, makePlant } from './model-kit.js'
 import { createFurnitureModels } from './furniture-3d.js'
 import { buildOfficeDetails } from './decoration-3d.js'
 import { officeRoomSlot } from '../../shared/office/world.js'
+import { officeRoomDisplayName } from './display-text.js'
+import { t } from '../i18n.js'
 
 export function buildArchitecture(kit, scene, world, theme) {
   const root = kit.group(scene), walls = [], doors = [], roots = [root], furniture = createFurnitureModels(kit)
-  const floorMaps = new Map(), wallMounts = new Map()
+  const floorMaps = new Map(), wallMounts = new Map(), labels = []
   const floorMaterial = kind => {
     const carpet = ['work', 'library', 'arcade'].includes(kind)
     const key = carpet ? 'carpet' : kind === 'corridor' ? 'stone' : 'oak'
@@ -49,15 +51,16 @@ export function buildArchitecture(kit, scene, world, theme) {
       kit.box(ceiling, 0, 66.8, -34, 59, .3, 1.5, kit.material('#fff5db', { emissive: '#fff2ce', emissiveIntensity: .7 }))
     }
   }
-  const title = (value, x, z, width = 100) => {
-    const label = kit.text(root, value, x, 1, z, width, '#627675', '#dce2da')
+  const title = (getValue, x, z, width = 100) => {
+    const label = kit.text(root, getValue(), x, 1, z, width, '#627675', '#dce2da')
     label.rotation.x = -Math.PI / 2
+    labels.push(() => label.userData?.setText?.(getValue()))
   }
   for (const room of world.rooms) {
     slab(room, room.kind)
     const accent = theme.accent ?? (room.kind === 'work' ? '#6f919c' : ['library', 'cafe'].includes(room.kind) ? '#8f9b79' : '#a7947b')
     const top = room.y < 300
-    title(room.name, room.x + room.width / 2, top ? room.y + room.height - 48 : room.y + 48)
+    title(() => officeRoomDisplayName(room), room.x + room.width / 2, top ? room.y + room.height - 48 : room.y + 48)
     const wallZ = top ? room.y + 8 : room.y + room.height - 8
     if (top && room.kind !== 'cinema') {
       for (let i = 0; i < 3; i++) {
@@ -123,10 +126,14 @@ export function buildArchitecture(kit, scene, world, theme) {
     for (let i = 0; i < 7; i++) makePlant(kit, root, x + 24 + i * 42, z + (i % 2 ? 44 : 210), 1.1 + i % 3 * .2)
     kit.box(root, x + 80, 4, z + 125, 64, 9, 28, ARCH.oak, 2)
     kit.box(root, x + 80, 13, z + 112, 64, 12, 3, ARCH.oak, 1)
-    title('Terrace garden', x + 213, z + 140, 95)
+    title(() => t('Terrace garden'), x + 213, z + 140, 95)
   }
   const detailRoots = buildOfficeDetails(kit, root, world, wallMounts)
-  return { root, walls, doors, detailRoots, dispose() { for (const object of roots) object.removeFromParent() } }
+  return {
+    root, walls, doors, detailRoots,
+    updateLocale() { for (const update of labels) update(); furniture.updateLocale?.() },
+    dispose() { for (const object of roots) object.removeFromParent() },
+  }
 }
 
 // Static detail shares draw calls; interaction proxies live outside this batch.

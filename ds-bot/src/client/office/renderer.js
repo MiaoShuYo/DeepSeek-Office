@@ -6,6 +6,7 @@ import { createOfficeWorld, findPath, canStand, nearInteraction, fixtureInteract
 import { createOfficeLife, COWORKER_SPEED } from '../../shared/office/life.js'
 import { hashOf } from '../../shared/office.js'
 import { gameLabel } from './labels.js'
+import { officeWorldText } from './display-text.js'
 import { officeCameraLayout } from '../../shared/office/camera.js'
 import { CHARACTER, POSES, characterFrame } from '../../shared/office/character.js'
 import { characterPreset } from './cast.js'
@@ -78,7 +79,7 @@ export async function createOfficeRenderer(element, { floor, lobby = false, redu
         for (const rect of [...this.world.walls, ...this.world.furniture]) walls.add(this.add.rectangle(rect.x + rect.width / 2, rect.y + rect.height / 2, rect.width, rect.height, 0, 0))
         const b = this.world.bounds
         this.physics.world.setBounds(b.x, b.y, b.width, b.height)
-        this.player = this.actor(this.outfit({ id: 'studio-visitor' }), this.world.spawn, 'You', { id: 'studio-visitor' })
+        this.player = this.actor(this.outfit({ id: 'studio-visitor' }), this.world.spawn, t('You'), { id: 'studio-visitor' })
         this.physics.add.collider(this.player.sprite, walls)
         this.actors = current.members.map((member, i) => {
           const actor = this.actor(this.outfit(member.bot), this.world.desks[i].home, member.bot.name, member.bot)
@@ -216,7 +217,10 @@ export async function createOfficeRenderer(element, { floor, lobby = false, redu
       this.cameraMode = 'inspect'; this.cameras.main.stopFollow().centerOn(inspection.x, inspection.y)
       this.view3d?.panTo(inspection.x, inspection.y)
     }
-    targets() { return [...this.world.props, ...this.actors.map(actor => ({ id: actor.id, x: this.position(actor).x, y: this.position(actor).y, label: `Talk to ${actor.label.text}`, actor }))] }
+    targets() { return [
+      ...this.world.props.map(prop => ({ ...prop, label: officeWorldText(prop.label), text: officeWorldText(prop.text) })),
+      ...this.actors.map(actor => ({ id: actor.id, x: this.position(actor).x, y: this.position(actor).y, label: t('Talk to {name}', { name: actor.label.text }), actor })),
+    ] }
     go(point) {
       this.encounter.interrupt()
       if (inspection) this.followPlayer()
@@ -425,7 +429,7 @@ export async function createOfficeRenderer(element, { floor, lobby = false, redu
       }
       nearby = nearInteraction(this.position(this.player), targets, this.world)
       if (pending && !path.length) { const target = targets.find(t => t.id === pending); pending = null; if (target && nearInteraction(player, [target], this.world)) this.interact(target) }
-      const hint = meeting ? t('Meeting in progress · End meeting to stand up') : encounter.mode === 'escort' ? t('Walking to the desk · Click or move to stop following') : encounter.held ? t('Face-to-face conversation · Move freely to leave') : t('Click to walk · WASD / arrows · Shift to run')
+      const hint = meeting ? 'Meeting in progress · End meeting to stand up' : encounter.mode === 'escort' ? 'Walking to the desk · Click or move to stop following' : encounter.held ? 'Face-to-face conversation · Move freely to leave' : 'Click to walk · WASD / arrows · Shift to run'
       if (hint !== this.lastHint) { this.lastHint = hint; onHint?.(hint) }
       if (!quiet && nearby && time > (this.nextSparkle ?? 0)) { this.nextSparkle = time + 1100; this.sparkle(nearby) }
       if (!quiet && player.body.speed > 2 && time > this.lastPuff + 190) { this.lastPuff = time; this.puff(player.x, player.y - 1) }
@@ -716,6 +720,7 @@ export async function createOfficeRenderer(element, { floor, lobby = false, redu
       if (detail.complete) { activity.complete = true; activity.phase = 'complete' }
     },
     setReducedMotion(value) { quiet = value; for (const tween of scene.ambient ?? []) { if (value) tween.pause(); else tween.resume() } for (const mote of scene.dust ?? []) mote.setVisible(!value) },
+    updateLocale() { if (!disposed) { scene.player.label.setText(t('You')); scene.view3d?.updateLocale?.(); television.updateLocale?.() } },
     update(next) { const changed = JSON.stringify(current.theme) !== JSON.stringify(next.theme); current = next; if (changed && scene) scene.paintRoom() },
     snapshot, destroy,
   }

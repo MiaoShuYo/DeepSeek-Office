@@ -6,12 +6,12 @@ import { OfficeActivity } from './activities.js'
 import { NearbyPrompt } from './activity-ui.js'
 import { OfficeMap, OfficeRoomDirectory } from './map.js'
 import { useEscape, usePaneLeft } from '../overlay-hooks.js'
-import { t } from '../i18n.js'
+import { language, t } from '../i18n.js'
 import { useOfficeElevator, ElevatorPanel } from './elevator-ui.js'
 import { OfficeChatPanel, MeetingPrompt } from './conversation.js'
 import { OfficePhone, PhoneLauncher } from './phone.js'
 
-const STATUS = { idle: 'On a break', thinking: 'Thinking…', typing: 'Working', reading: 'Reading', speaking: 'Speaking', waiting: 'Needs you', away: 'Working elsewhere' }
+const STATUS = { idle: 'On a break', thinking: 'Thinking', typing: 'Working', reading: 'Reading', speaking: 'Speaking', waiting: 'Needs you', away: 'Working elsewhere' }
 const errorText = error => error?.message ?? String(error)
 
 export function BuildingIcon({ size = 20 }) {
@@ -74,8 +74,9 @@ function OfficeScene({ floor, lobby, reducedMotion, selected, onSelect, onExit, 
   useEffect(() => { renderer.current?.select(selected) }, [selected])
   useEffect(() => { renderer.current?.setReducedMotion(reducedMotion) }, [reducedMotion])
   useEffect(() => { renderer.current?.setPaused(paused) }, [paused])
+  useEffect(() => { renderer.current?.updateLocale?.() }, [language()])
   return h('div', { className: 'of-scene-wrap' },
-    h('div', { ref: element, className: 'of-scene', role: 'application', tabIndex: 0, 'aria-label': 'Isometric office. Click to walk, use WASD or arrows, Shift to run, and E to interact. Scroll to zoom.', 'data-office-floor': floor.id }),
+    h('div', { ref: element, className: 'of-scene', role: 'application', tabIndex: 0, 'aria-label': t('Isometric office. Click to walk, use WASD or arrows, Shift to run, and E to interact. Scroll to zoom.'), 'data-office-floor': floor.id }),
     loading ? h('div', { className: 'of-scene-message', role: 'status' }, t('Opening the office…')) : null,
     error ? h('div', { className: 'of-scene-message of-render-error', role: 'alert' }, h('strong', null, t('The scene could not start')), h('p', null, error), h('p', null, t('You can still use the member list and chat. Try a browser with WebGL enabled.'))) : null)
 }
@@ -86,15 +87,15 @@ function OfficeClock() {
   const light = officeLight(now)
   return h('div', { className: 'of-game-clock', title: t('Your local time shapes the office light') },
     h('i', { 'aria-hidden': true }),
-    h('span', null, `${officeDayLabel(now)} ${officeClock(now)}`),
+    h('span', null, `${t(officeDayLabel(now))} ${officeClock(now)}`),
     h('span', { className: 'of-clock-phase' }, t(light.label)))
 }
 
 function CameraTools({ sceneApi, mode }) {
   const use = task => { task(sceneApi.current); document.querySelector('.of-scene')?.focus({ preventScroll: true }) }
-  const tool = (name, path, action, pressed) => h('button', { key: name, type: 'button', title: name, 'aria-label': name, 'aria-pressed': pressed, onClick: () => use(action) },
+  const tool = (name, path, action, pressed) => h('button', { key: name, type: 'button', title: t(name), 'aria-label': t(name), 'aria-pressed': pressed, onClick: () => use(action) },
     h('svg', { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: path })))
-  return h('nav', { className: 'of-camera-tools', 'aria-label': 'Camera controls' },
+  return h('nav', { className: 'of-camera-tools', 'aria-label': t('Camera controls') },
     tool('Zoom out', 'M6 12h12', scene => scene?.zoomBy(1 / 1.2)),
     tool('Zoom in', 'M6 12h12M12 6v12', scene => scene?.zoomBy(1.2)),
     tool('Rotate view', 'M5 8a8 8 0 1 1-1 8M5 3v5h5', scene => scene?.rotateView()),
@@ -349,70 +350,72 @@ function OfficeWorkspace({ roster, view, active, building, actions, SessionProvi
   useEffect(() => { if (!active && phoneLive.current) { setPhone(false); sceneApi.current?.setPhone(false) } }, [active])
   useEffect(() => { if (phoneLive.current) { setPhone(false); sceneApi.current?.setPhone(false) } }, [floor.id, lobby])
   const drawerTitle = { floors: 'Where to?', team: 'Your coworkers', rooms: 'Rooms on this floor', options: 'Office options', help: 'Getting around', credits: 'Made with care' }
-  return h('section', { ref: workspaceRef, className: 'of-workspace of-rpg of-modern', style: { left: paneLeft, visibility: active ? undefined : 'hidden', '--lift-fade': `${elevator.travel?.fadeMs ?? 550}ms`, '--lift-shift': elevator.travel?.direction === 'up' ? '28px' : '-28px' }, inert: active ? undefined : '', 'aria-hidden': !active || undefined, 'aria-label': 'DeepSeek Office', 'data-office-view': lobby ? 'lobby' : 'floor', 'data-hud-open': drawer || (editing ? 'decorate' : interaction ? 'activity' : undefined), 'data-has-dialogue': Boolean(member || meeting || board) || undefined, 'data-phone-open': phone || undefined, 'data-quiet': quiet || undefined, 'data-lift-phase': elevator.travel?.phase, 'data-lift-direction': elevator.travel?.direction },
+  return h('section', { ref: workspaceRef, className: 'of-workspace of-rpg of-modern', style: { left: paneLeft, visibility: active ? undefined : 'hidden', '--lift-fade': `${elevator.travel?.fadeMs ?? 550}ms`, '--lift-shift': elevator.travel?.direction === 'up' ? '28px' : '-28px' }, inert: active ? undefined : '', 'aria-hidden': !active || undefined, 'aria-label': t('DeepSeek Office'), 'data-office-view': lobby ? 'lobby' : 'floor', 'data-hud-open': drawer || (editing ? 'decorate' : interaction ? 'activity' : undefined), 'data-has-dialogue': Boolean(member || meeting || board) || undefined, 'data-phone-open': phone || undefined, 'data-quiet': quiet || undefined, 'data-lift-phase': elevator.travel?.phase, 'data-lift-direction': elevator.travel?.direction },
     h(OfficeScene, { floor: lobby ? lobbyFloor : floor, lobby, reducedMotion: quiet, selected: active ? selected : null, sceneApi,
       paused: !active || Boolean(drawer || phone || interaction?.kind === 'meeting' || editing || elevator.atElevator || meeting || board), onSelect: id => { setSelected(id); setDrawer(null) }, onHint: setHint,
       atElevator: elevator.atElevator, onReady: (id, scene) => { for (const value of sceneWork.current.values()) scene.work(value.botId, value); if (phoneLive.current) scene.setPhone(true); elevator.ready(id, scene) }, onSceneError: elevator.failed, onSceneLoading: elevator.loading,
       onExit: elevator.enter, onCancelInteraction: () => setInteraction(null), onInteract: target => { if (target.kind === 'meeting-board') setBoard(true); else { setSelected(null); setInteraction(target) } } }),
     h('div', { className: 'of-lift-cover', 'aria-hidden': true }),
     phone ? h('div', { className: 'of-phone-scrim', 'aria-hidden': true }) : null,
-    h('aside', { className: 'of-hud', 'aria-label': 'Office navigation and map', 'data-map-open': mapOpen, inert: phone ? '' : undefined },
+    h('aside', { className: 'of-hud', 'aria-label': t('Office navigation and map'), 'data-map-open': mapOpen, inert: phone ? '' : undefined },
       h('header', { className: 'of-hud-heading' },
       h('div', { className: 'of-location-card' }, h('span', { className: 'of-location-badge' }, lobby ? 'G' : `${floor.number}F`),
-        h('div', { className: 'of-location-copy' }, h('h1', null, lobby ? 'Reception & lounge' : floor.name),
-          h('p', { className: 'of-location-detail' }, currentRoom || 'Opening the floor…'))),
-        h('button', { className: 'of-hud-icon of-hud-toggle', type: 'button', title: mapOpen ? 'Collapse map' : 'Expand map', 'aria-label': mapOpen ? 'Collapse map' : 'Expand map', 'aria-expanded': mapOpen, 'aria-controls': 'office-hud-map', onClick: () => autoCompact ? setMapPeek(value => !value) : setMapExpanded(value => !value) },
+        h('div', { className: 'of-location-copy' }, h('h1', null, lobby ? t('Reception & lounge') : floor.name),
+          h('p', { className: 'of-location-detail' }, currentRoom || t('Opening the floor…'))),
+        h('button', { className: 'of-hud-icon of-hud-toggle', type: 'button', title: t(mapOpen ? 'Collapse map' : 'Expand map'), 'aria-label': t(mapOpen ? 'Collapse map' : 'Expand map'), 'aria-expanded': mapOpen, 'aria-controls': 'office-hud-map', onClick: () => autoCompact ? setMapPeek(value => !value) : setMapExpanded(value => !value) },
           h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true }, h('path', { d: mapOpen ? 'M5 12l5-5 5 5' : 'M5 8l5 5 5-5' }))),
-        h('button', { className: 'of-hud-icon', type: 'button', title: 'Back to chat', 'aria-label': 'Back to chat', onClick: () => actions.closeOffice() },
+        h('button', { className: 'of-hud-icon', type: 'button', title: t('Back to chat'), 'aria-label': t('Back to chat'), onClick: () => actions.closeOffice() },
           h('svg', { width: 17, height: 17, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true }, h('path', { d: 'M8 4H4v12h4m4-10 4 4-4 4M8 10h8' })))),
-      h('div', { className: 'of-hud-meta' }, h(OfficeClock), h('span', null, lobby ? `${building.floors.length} offices · ${working} working` : `${floor.members.length} teammates · ${floor.working} working`)),
+      h('div', { className: 'of-hud-meta' }, h(OfficeClock), h('span', null, lobby
+        ? t(building.floors.length === 1 ? '{count} office · {working} working' : '{count} offices · {working} working', { count: building.floors.length, working })
+        : t('{count} teammates · {working} working', { count: floor.members.length, working: floor.working }))),
       h('div', { className: 'of-hud-map', id: 'office-hud-map' },
         h(OfficeMap, { key: `${lobby ? 'lobby' : floor.id}:${floor.members.map(entry => entry.bot.id).join(',')}`, sceneApi, onRoomChange: setCurrentRoom, onCameraModeChange: setCameraMode, selected, members: floor.members, onRooms: event => toggleDrawer('rooms', event), directoryOpen: drawer === 'rooms', disabled: locked }),
         h(CameraTools, { sceneApi, mode: cameraMode })),
       h(PhoneLauncher, { open: phone, disabled: phoneBlocked, badge: Object.keys(unread ?? {}).length > 0, onToggle: openPhone }),
-      h('nav', { className: 'of-game-nav', 'aria-label': 'Office navigation' },
-        h('button', { className: 'of-button', type: 'button', disabled: locked, 'aria-expanded': drawer === 'floors', 'aria-controls': 'office-hud-drawer', onClick: event => toggleDrawer('floors', event) }, 'Floors'),
-        !lobby ? h('button', { className: 'of-button', type: 'button', disabled: locked, 'aria-expanded': drawer === 'team', 'aria-controls': 'office-hud-drawer', onClick: event => toggleDrawer('team', event) }, 'Team') : null,
-        h('button', { className: 'of-button', type: 'button', disabled: locked, 'aria-label': 'Office options', title: 'Office options', 'aria-expanded': ['options', 'help', 'credits'].includes(drawer), 'aria-controls': 'office-hud-drawer', onClick: event => toggleDrawer('options', event) }, 'More ···'))),
+      h('nav', { className: 'of-game-nav', 'aria-label': t('Office navigation') },
+        h('button', { className: 'of-button', type: 'button', disabled: locked, 'aria-expanded': drawer === 'floors', 'aria-controls': 'office-hud-drawer', onClick: event => toggleDrawer('floors', event) }, t('Floors')),
+        !lobby ? h('button', { className: 'of-button', type: 'button', disabled: locked, 'aria-expanded': drawer === 'team', 'aria-controls': 'office-hud-drawer', onClick: event => toggleDrawer('team', event) }, t('Team')) : null,
+        h('button', { className: 'of-button', type: 'button', disabled: locked, 'aria-label': t('Office options'), title: t('Office options'), 'aria-expanded': ['options', 'help', 'credits'].includes(drawer), 'aria-controls': 'office-hud-drawer', onClick: event => toggleDrawer('options', event) }, t('More ···'))))),
     !member && !drawer && !editing && !interaction && !locked && !phone ? h('div', { className: 'of-context-hint' },
-      h('div', { className: 'of-game-hint', role: 'status' }, h('kbd', null, hint.startsWith('Click') ? 'WASD' : 'E'), h('span', null, hint.replace(/^E\s+[·:—–-]?\s*/, '')))) : null,
+      h('div', { className: 'of-game-hint', role: 'status' }, h('kbd', null, hint.startsWith('Click') ? 'WASD' : 'E'), h('span', null, t(hint.replace(/^E\s+[·:—–-]?\s*/, ''))))) : null,
     h(NearbyPrompt, { sceneApi, active: active && !member && !drawer && !editing && !interaction && !locked && !phone }),
     elevator.atElevator ? h(ElevatorPanel, { elevator, building, currentId: lobby ? 'lobby' : floor.id, sceneApi }) : null,
     lobby && !drawer && !elevator.atElevator && !phone ? h('button', { className: 'of-welcome-card', type: 'button', onClick: () => setDrawer('floors') },
-      h('strong', null, 'Your team is upstairs'), h('span', null, 'Take the lift to your group’s office.'), h('b', null, 'Choose a floor')) : null,
-    drawer ? h('aside', { className: 'of-game-drawer of-hud-drawer', id: 'office-hud-drawer', 'aria-label': drawer === 'floors' ? 'Floor directory' : drawer === 'team' ? 'Office members' : drawerTitle[drawer] },
-      h('div', { className: 'of-section-heading' }, h('h2', null, drawerTitle[drawer]), h('button', { className: 'of-text-button', type: 'button', onClick: closeDrawer, 'aria-label': 'Close panel' }, 'Close ×')),
+      h('strong', null, t('Your team is upstairs')), h('span', null, t('Take the lift to your group’s office.')), h('b', null, t('Choose a floor'))) : null,
+    drawer ? h('aside', { className: 'of-game-drawer of-hud-drawer', id: 'office-hud-drawer', 'aria-label': t(drawer === 'floors' ? 'Floor directory' : drawer === 'team' ? 'Office members' : drawerTitle[drawer]) },
+      h('div', { className: 'of-section-heading' }, h('h2', null, t(drawerTitle[drawer])), h('button', { className: 'of-text-button', type: 'button', onClick: closeDrawer, 'aria-label': t('Close panel') }, t('Close'))),
       drawer === 'floors' ? h('div', { className: 'of-directory' },
-        h('p', { className: 'of-muted' }, 'Every group has a place of its own.'),
-        !lobby ? h('button', { type: 'button', className: 'of-floor-row', onClick: () => actions.openOffice(null) }, h('span', { className: 'of-floor-number' }, 'G'), h('strong', null, 'Reception & lounge')) : null,
+        h('p', { className: 'of-muted' }, t('Every group has a place of its own.')),
+        !lobby ? h('button', { type: 'button', className: 'of-floor-row', onClick: () => actions.openOffice(null) }, h('span', { className: 'of-floor-number' }, 'G'), h('strong', null, t('Reception & lounge'))) : null,
         building.floors.map(entry => h('button', { key: entry.id, type: 'button', className: 'of-floor-row', onClick: () => { actions.openOffice(entry.id); setDrawer(null) } },
-          h('span', { className: 'of-floor-number' }, `${entry.number}F`), h('span', { className: 'of-floor-copy' }, h('strong', null, entry.name), h('span', null, entry.purpose), h('small', null, `${entry.members.length} desks · ${entry.working} working`)), h('span', { className: 'of-floor-visit' }, '→'))),
-        h('button', { type: 'button', className: 'of-button of-add-floor', onClick: () => { actions.closeOffice(); actions.openNewChat('group') } }, 'New group, new office'))
+          h('span', { className: 'of-floor-number' }, `${entry.number}F`), h('span', { className: 'of-floor-copy' }, h('strong', null, entry.name), h('span', null, entry.purpose), h('small', null, t('{count} desks · {working} working', { count: entry.members.length, working: entry.working }))), h('span', { className: 'of-floor-visit' }, '→'))),
+        h('button', { type: 'button', className: 'of-button of-add-floor', onClick: () => { actions.closeOffice(); actions.openNewChat('group') } }, t('New group, new office')))
         : drawer === 'rooms' ? h(OfficeRoomDirectory, { sceneApi, currentRoom, onClose: () => { setDrawer(null); document.querySelector('.of-scene')?.focus({ preventScroll: true }) } })
         : drawer === 'options' ? h('div', { className: 'of-hud-options' },
-          !lobby ? h('button', { type: 'button', className: 'of-button', onClick: () => { setDrawer(null); setEditing(true) } }, 'Decorate') : null,
-          h('label', null, h('input', { type: 'checkbox', checked: quiet, onChange: event => setQuiet(event.target.checked) }), 'Quiet motion'),
-          h('button', { type: 'button', className: 'of-button', onClick: () => setDrawer('help') }, 'Help & shortcuts'),
-          h('button', { type: 'button', className: 'of-button', onClick: () => setDrawer('credits') }, 'Credits'))
+          !lobby ? h('button', { type: 'button', className: 'of-button', onClick: () => { setDrawer(null); setEditing(true) } }, t('Decorate')) : null,
+          h('label', null, h('input', { type: 'checkbox', checked: quiet, onChange: event => setQuiet(event.target.checked) }), t('Quiet motion')),
+          h('button', { type: 'button', className: 'of-button', onClick: () => setDrawer('help') }, t('Help & shortcuts')),
+          h('button', { type: 'button', className: 'of-button', onClick: () => setDrawer('credits') }, t('Credits')))
         : drawer === 'help' ? h('div', { className: 'of-hud-help' },
-          h('p', null, 'Click the floor to walk. Use WASD or arrow keys to move, and hold Shift to run.'),
-          h('p', null, 'Walk up to a coworker or an activity and press E to interact.'),
-          h('p', null, 'Click or drag the map to inspect a room. Map arrow keys pan; Home follows your character. Map navigation never moves your character.'),
-          h('p', null, 'Scroll to zoom. Use the map’s camera buttons to rotate, see the whole floor, or follow your character. Escape closes the current panel.'))
-        : drawer === 'team' ? h('div', null, h('p', { className: 'of-muted' }, 'Choose a teammate for a quick conversation. In the room, walk over and press E.'),
+          h('p', null, t('Click the floor to walk. Use WASD or arrow keys to move, and hold Shift to run.')),
+          h('p', null, t('Walk up to a coworker or an activity and press E to interact.')),
+          h('p', null, t('Click or drag the map to inspect a room. Map arrow keys pan; Home follows your character. Map navigation never moves your character.')),
+          h('p', null, t('Scroll to zoom. Use the map’s camera buttons to rotate, see the whole floor, or follow your character. Escape closes the current panel.')))
+        : drawer === 'team' ? h('div', null, h('p', { className: 'of-muted' }, t('Choose a teammate for a quick conversation. In the room, walk over and press E.')),
           h(MemberList, { floor, selected, generating, onSelect: id => { setDrawer(null); setSelected(id) } }),
           h(OfficeComposer, { key: floor.id, floor, selected: null, actions, readOnly: Boolean(roster.readOnly) }))
-          : h('div', { className: 'of-credits' }, h('p', null, 'Built with Three.js and Phaser.'),
-            h('p', null, 'The architectural model, furniture, animated people and interface are original work authored for DeepSeek Office. Your existing team and activities power this office.'),
-            h('p', null, 'Three.js and Phaser 4 are MIT licensed. The bundled credit files record every third-party dependency.'),
-            h('p', null, 'Momo the dog: Ninja Adventure by Pixel-Boy / Sparklin Labs. CC0.'), h('a', { href: 'https://github.com/sparklinlabs/superpowers-asset-packs', target: '_blank', rel: 'noreferrer' }, 'Ninja Adventure collection'), h('p', null, 'Room composition, interface, short stories and Star catcher: DeepSeek Office.')))
+          : h('div', { className: 'of-credits' }, h('p', null, t('Built with Three.js and Phaser.')),
+            h('p', null, t('The architectural model, furniture, animated people and interface are original work authored for DeepSeek Office. Your existing team and activities power this office.')),
+            h('p', null, t('Three.js and Phaser 4 are MIT licensed. The bundled credit files record every third-party dependency.')),
+            h('p', null, t('Momo the dog: Ninja Adventure by Pixel-Boy / Sparklin Labs. CC0.')), h('a', { href: 'https://github.com/sparklinlabs/superpowers-asset-packs', target: '_blank', rel: 'noreferrer' }, t('Ninja Adventure collection')), h('p', null, t('Room composition, interface, short stories and Star catcher: DeepSeek Office.'))))
       : null,
     member && !meeting && !board ? h(OfficeChatPanel, { key: `talk-${floor.id}-${member.bot.id}`, active, floor, member, actions, SessionProvider, renderSlot, sceneApi, onClose: closeConversation }) : null,
     meeting || board ? h(OfficeChatPanel, { key: `meeting-${floor.id}`, active, board, floor, actions, SessionProvider, renderSlot, sceneApi, onClose: () => { if (board) { setBoard(false); if (!meeting) document.querySelector('.of-scene')?.focus() } else endMeeting() }, onBoard: () => setBoard(true), onTaskBoard: actions.openTaskBoard }) : null,
     interaction?.kind === 'meeting' ? h(MeetingPrompt, { active, onClose: closeInteraction, onStart: () => { sceneApi.current?.startMeeting(); setMeeting(true); setInteraction(null); setDrawer(null); setSelected(null) } }) : null,
     interaction && interaction.kind !== 'meeting' ? ['coffee', 'reading', 'arcade', 'meal', 'drink', 'exercise', 'rest'].includes(interaction.kind)
       ? h(OfficeActivity, { key: `${lobby ? 'lobby' : floor.id}:${interaction.id}`, active, interaction, roomId: lobby ? 'lobby' : floor.id, sceneApi, onClose: closeInteraction })
-      : h('section', { className: 'of-prop-dialogue', role: 'dialog', 'aria-label': interaction.label }, h('h2', null, interaction.label), h('p', null, interaction.text), h('button', { type: 'button', className: 'of-button', onClick: closeInteraction }, 'Close')) : null,
+      : h('section', { className: 'of-prop-dialogue', role: 'dialog', 'aria-label': interaction.label }, h('h2', null, interaction.label), h('p', null, interaction.text), h('button', { type: 'button', className: 'of-button', onClick: closeInteraction }, t('Close'))) : null,
     editing ? h('div', { className: 'of-game-drawer of-hud-drawer of-hud-editor' }, h(ThemeEditor, { floor, actions, onClose: closeEditor, readOnly: Boolean(roster.readOnly) })) : null,
     phone ? h(OfficePhone, { roster, sessions, unread, actions, SessionProvider, renderSlot, quiet, onPutAway: closePhone, docked: sceneSession ? [sceneSession] : [] }) : null)
 }

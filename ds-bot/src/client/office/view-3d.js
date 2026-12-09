@@ -159,6 +159,7 @@ export function createOfficeView(element, world, floor, characters, elevator, te
     zoomBy(factor) { overview = false; zoom = THREE.MathUtils.clamp(zoom * factor, .65, 2.5); layout(); positionCamera() },
     rotate() { yaw += Math.PI / 2; positionCamera() },
     overview() { overview = true; manual = null; focus.set(world.width / 2, 0, world.height / 2); layout(); positionCamera() },
+    updateLocale() { architecture?.updateLocale?.() },
     get mode() { return overview ? 'overview' : manual ? 'inspect' : 'follow' },
     cameraSnapshot() {
       const corners = [[viewport.x, viewport.y], [viewport.x + viewport.width, viewport.y], [viewport.x, viewport.y + viewport.height], [viewport.x + viewport.width, viewport.y + viewport.height]].map(([x, y]) => groundAt(x, y))

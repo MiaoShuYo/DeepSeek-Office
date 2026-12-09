@@ -7,6 +7,7 @@ import { avatarCanvas } from './portrait.js'
 import { groupAvatarMembers, phoneChats, phoneClock, phoneContacts, phonePreview, phoneSearch, phoneStamp } from './phone-data.js'
 import { PhoneChat } from './phone-chat.js'
 import { PhoneBrowser } from './phone-browser.js'
+import { dateLocale, t } from '../i18n.js'
 
 const FOCUSABLE = 'button:not([disabled]),a[href],input:not([disabled]),textarea:not([disabled]),iframe,[contenteditable="true"],[tabindex="0"]'
 
@@ -146,7 +147,7 @@ function StatusBar({ now }) {
 }
 
 function HomeScreen({ now, onOpen, appIconRef }) {
-  const date = new Date(now).toLocaleDateString('en-US', { weekday: 'long', day: 'numeric', month: 'long' })
+  const date = new Date(now).toLocaleDateString(dateLocale(), { weekday: 'long', day: 'numeric', month: 'long' })
   return h('div', { className: 'of-phone-home' },
     h('div', { className: 'of-phone-wall', 'aria-hidden': true },
       h('span', { className: 'of-phone-wall-window w1' }),
@@ -157,14 +158,14 @@ function HomeScreen({ now, onOpen, appIconRef }) {
       h('div', { className: 'of-phone-clock' }, phoneClock(now)),
       h('div', { className: 'of-phone-date' }, date),
       h('div', { className: 'of-phone-apps' },
-        h('button', { ref: appIconRef, type: 'button', className: 'of-phone-app-tile', onClick: () => onOpen('chats'), 'aria-label': 'Chats', title: 'Chats' },
+        h('button', { ref: appIconRef, type: 'button', className: 'of-phone-app-tile', onClick: () => onOpen('chats'), 'aria-label': t('Chats'), title: t('Chats') },
           h('span', { className: 'of-phone-app-icon' }, h(ChatAppGlyph, { size: 34 })),
-          h('span', { className: 'of-phone-app-label' }, 'Chats')),
-        h('button', { type: 'button', className: 'of-phone-app-tile', onClick: () => onOpen('browser'), 'aria-label': 'Browser', title: 'Browser' },
+          h('span', { className: 'of-phone-app-label' }, t('Chats'))),
+        h('button', { type: 'button', className: 'of-phone-app-tile', onClick: () => onOpen('browser'), 'aria-label': t('Browser'), title: t('Browser') },
           h('span', { className: 'of-phone-app-icon' }, h(BrowserAppGlyph, { size: 34 })),
-          h('span', { className: 'of-phone-app-label' }, 'Browser')))),
+          h('span', { className: 'of-phone-app-label' }, t('Browser'))))),
     h('div', { className: 'of-phone-home-foot' },
-      h('span', { className: 'of-phone-hint' }, h('kbd', null, 'Esc'), ' puts the phone away')),
+      h('span', { className: 'of-phone-hint' }, h('kbd', null, 'Esc'), ' ', t('Put the phone away'))),
     h('div', { className: 'of-phone-indicator', 'aria-hidden': true }))
 }
 
@@ -232,14 +233,14 @@ export function PhoneLauncher({ open, disabled, onToggle, badge = false }) {
     className: 'of-phone-launcher',
     onClick: onToggle,
     disabled: Boolean(disabled),
-    'aria-label': 'Take out phone',
-    title: 'Take out phone (P)',
+    'aria-label': t('Take out phone'),
+    title: t('Take out phone (P)'),
   },
   h('svg', { viewBox: '0 0 24 24', width: 17, height: 17, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
     h('rect', { x: 7, y: 2.6, width: 10, height: 18.8, rx: 2.6 }),
     h('path', { d: 'M10.5 5.4h3' }),
     h('path', { d: 'M10.5 18.6h3' })),
-  h('span', { className: 'of-phone-launcher-label' }, 'Phone'),
+  h('span', { className: 'of-phone-launcher-label' }, t('Phone')),
   badge ? h('span', { className: 'of-phone-launcher-badge', 'aria-hidden': true }) : null,
   h('kbd', { className: 'of-phone-launcher-key', 'aria-hidden': true }, 'P'))
 }
@@ -363,7 +364,7 @@ export function OfficePhone({ roster, sessions, unread, actions, SessionProvider
     className: 'of-phone',
     role: 'dialog',
     'aria-modal': true,
-    'aria-label': 'Phone',
+    'aria-label': t('Phone'),
     'aria-keyshortcuts': 'Escape',
     tabIndex: -1,
     'data-screen': screen,

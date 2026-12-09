@@ -26,6 +26,7 @@ export const useState = initial => {
 }
 export const useEffect = () => { globalThis.__dshI18nRenderContext.cursor++ }
 export const useLayoutEffect = useEffect
+export const useCallback = callback => { globalThis.__dshI18nRenderContext.cursor++; return callback }
 export const useMemo = factory => { globalThis.__dshI18nRenderContext.cursor++; return factory() }
 export const useRef = initial => {
   const context = globalThis.__dshI18nRenderContext
@@ -39,19 +40,24 @@ export const startTransition = run => run()
 const reactUrl = `data:text/javascript,${encodeURIComponent(reactSource)}`
 const reactDomUrl = `data:text/javascript,${encodeURIComponent('export const createPortal = node => node')}`
 const officeStubUrl = `data:text/javascript,${encodeURIComponent("export const novelScope = () => ({ Provider: Symbol.for('dsh-i18n-render.provider') }); export const NovelConversation = () => null; export const NOVEL_CSS = ''; export const AnimePortrait = () => null")}`
+const phoneStubUrl = `data:text/javascript,${encodeURIComponent('export const PhoneChat = () => null; export const PhoneBrowser = () => null')}`
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'react') return { url: reactUrl, shortCircuit: true }
     if (specifier === 'react-dom') return { url: reactDomUrl, shortCircuit: true }
     if (context.parentURL?.endsWith('/src/client/office/conversation.js') && ['./novel.js', './novel-portrait.js'].includes(specifier)) return { url: officeStubUrl, shortCircuit: true }
+    if (context.parentURL?.endsWith('/src/client/office/phone.js') && ['./phone-chat.js', './phone-browser.js'].includes(specifier)) return { url: phoneStubUrl, shortCircuit: true }
     return nextResolve(specifier, context)
   },
 })
 
-const [{ TaskBoard }, { UsagePage }, { MeetingPrompt, OfficeChatPanel }] = await Promise.all([
+const [{ TaskBoard }, { UsagePage }, { MeetingPrompt, OfficeChatPanel }, { OfficeOverlay }, { OfficeMap, OfficeRoomDirectory }, { officeRoomDisplayName }] = await Promise.all([
   import('../src/client/task-board.js'),
   import('../src/client/usage-page.js'),
   import('../src/client/office/conversation.js'),
+  import('../src/client/office/index.js'),
+  import('../src/client/office/map.js'),
+  import('../src/client/office/display-text.js'),
 ])
 
 const elementTag = Symbol.for('dsh-i18n-render.element')
@@ -163,11 +169,88 @@ test('renders translated task board and usage empty state, then follows an Engli
     assert.ok(body.textContent.includes(t('No usage yet.')))
     assert.ok(body.textContent.includes(t('Token usage shows up here after a model is called.')))
 
+    const officeRoster = { bots: [], rooms: [{ id: 'fixture-group-1', name: 'Atlas Group', members: [], notice: 'Synthetic group notice', createdAt: 1 }] }
+    const officeActions = { closeOffice() {}, openOffice() {}, openNewChat() {}, watchOfficeSpeech() { return () => {} }, watchOfficeSession() { return () => {} } }
+    const officeProps = {
+      useRoster: select => select(officeRoster),
+      useUi: select => select({ office: { roomId: null }, officeRoomId: null, unread: {} }),
+      useWork: select => select({}), useSessions: select => select([]),
+      actions: officeActions, SessionProvider: () => null, renderSlot() {},
+    }
+    const lobbyPath = 'office-lobby-fixture:OfficeOverlay:office-lobby-fixture.out:OfficeWorkspace:office-workspace'
+    globalThis.__dshI18nInitialState[lobbyPath] = [undefined, undefined, undefined, 'floors']
+    body = render(OfficeOverlay, officeProps, 'office-lobby-fixture', dom)
+    assert.ok(body.textContent.includes('接待处与休息区'))
+    assert.equal(body.querySelector('.of-scene[role="application"]')?.getAttribute('aria-label'), t('Isometric office. Click to walk, use WASD or arrows, Shift to run, and E to interact. Scroll to zoom.'))
+    assert.ok(body.textContent.includes('楼层'))
+    assert.ok(body.textContent.includes('1 间办公室 · 0 人工作中'))
+    assert.equal(body.querySelector('.of-hud-heading .of-hud-icon[aria-label]')?.getAttribute('aria-label'), '收起地图')
+    assert.equal(body.querySelector('.of-hud-heading .of-hud-icon[title="返回聊天"]')?.getAttribute('aria-label'), '返回聊天')
+    assert.equal(body.querySelector('.of-phone-launcher')?.getAttribute('title'), '拿出手机（P）')
+    assert.equal(body.querySelector('.of-phone-launcher')?.getAttribute('aria-label'), '拿出手机')
+    assert.equal(body.querySelector('.of-game-nav button[title="办公室选项"]')?.getAttribute('aria-label'), '办公室选项')
+    assert.ok(body.textContent.includes('更多 ···'))
+    assert.deepEqual([...body.querySelectorAll('.of-camera-tools button')].map(button => button.title), ['缩小', '放大', '旋转视角', '总览', '跟随你的角色'])
+    const officeLabels = [...body.querySelectorAll('[title],[aria-label]')].flatMap(element => [element.title, element.getAttribute('aria-label')]).filter(Boolean)
+    for (const englishLabel of ['Reception & lounge', 'Collapse map', 'Back to chat', 'Zoom out', 'Zoom in', 'Rotate view', 'Overview', 'Follow your character', 'Take out phone', 'Take out phone (P)', 'Phone', 'Office options']) {
+      assert.ok(!officeLabels.includes(englishLabel), `office label should follow the selected language: ${englishLabel}`)
+    }
+    for (const englishText of ['1 offices · 0 working', 'Your team is upstairs', 'Take the lift to your group’s office.', 'Choose a floor']) {
+      assert.ok(!body.textContent.includes(englishText), `office text should be translated: ${englishText}`)
+    }
+    assert.ok(body.textContent.includes('Atlas Group'), 'group names stay as user content')
+    assert.ok(body.textContent.includes('Synthetic group notice'), 'group notices stay as user content')
+    const clockText = body.querySelector('.of-game-clock')?.textContent ?? ''
+    assert.match(clockText, /周[一二三四五六日] \d{2}:\d{2}/)
+
+    body = render(OfficeOverlay, officeProps, 'office-lobby-welcome-fixture', dom)
+    assert.ok(body.textContent.includes('你的团队在楼上'))
+    assert.ok(body.textContent.includes('乘电梯前往群聊办公室。'))
+    assert.ok(body.textContent.includes('选择楼层'))
+
+    const optionsPath = 'office-options-fixture:OfficeOverlay:office-options-fixture.out:OfficeWorkspace:office-workspace'
+    globalThis.__dshI18nInitialState[optionsPath] = [undefined, undefined, undefined, 'options']
+    body = render(OfficeOverlay, officeProps, 'office-options-fixture', dom)
+    assert.ok(body.textContent.includes('轻动画'))
+    assert.ok(body.textContent.includes('帮助与快捷键'))
+
+    const upstairsPath = 'office-upstairs-fixture:OfficeOverlay:office-upstairs-fixture.out:OfficeWorkspace:office-workspace'
+    globalThis.__dshI18nInitialState[upstairsPath] = [undefined, undefined, undefined, 'floors']
+    const upstairsProps = {
+      ...officeProps,
+      useUi: select => select({ office: { roomId: 'fixture-group-1' }, officeRoomId: 'fixture-group-1', unread: {} }),
+    }
+    body = render(OfficeOverlay, upstairsProps, 'office-upstairs-fixture', dom)
+    assert.equal(body.querySelector('.of-location-copy h1')?.textContent, 'Atlas Group')
+    assert.ok(body.textContent.includes('接待处与休息区'))
+    assert.ok(body.textContent.includes('新建群聊，添一间办公室'))
+    assert.ok(body.textContent.includes('0 位成员 · 0 人工作中'))
+    assert.ok(body.textContent.includes('Synthetic group notice'))
+    assert.equal(officeRoomDisplayName({ id: 'work-1', name: 'Welcome studio' }), '迎宾工作室')
+    assert.equal(officeRoomDisplayName({ id: 'facility-cafe', name: 'Coffee studio' }), '咖啡工作室')
+    assert.equal(officeRoomDisplayName({ id: 'fixture-group-1', name: 'Atlas Group' }), 'Atlas Group')
+
+    const mapWorld = { width: 800, height: 480, rooms: [{ id: 'work-1', kind: 'work', name: 'Welcome studio', x: 20, y: 30, width: 160, height: 120 }], walls: [], doors: [] }
+    const mapSnapshot = { world: mapWorld, actors: [], camera: { visibleWorld: { left: 0, top: 0, right: 800, bottom: 480 } }, player: null }
+    globalThis.__dshI18nInitialState['office-map-fixture:OfficeMap:office-map-fixture'] = [mapSnapshot]
+    body = render(OfficeMap, { sceneApi: { current: {} }, onRoomChange() {}, onCameraModeChange() {}, onRooms() {} }, 'office-map-fixture', dom)
+    assert.equal(body.querySelector('svg[aria-label]')?.getAttribute('aria-label'), t('Interactive floor map. Click or drag to inspect. Arrow keys pan; Home follows your character.'))
+    globalThis.__dshI18nInitialState['office-room-directory-fixture:OfficeRoomDirectory:office-room-directory-fixture'] = [mapWorld]
+    body = render(OfficeRoomDirectory, { sceneApi: { current: {} }, currentRoom: '迎宾工作室', onClose() {} }, 'office-room-directory-fixture', dom)
+    assert.ok(body.textContent.includes('迎宾工作室'), 'the stable room id maps legacy generated room names only in display')
+    assert.ok(!body.textContent.includes('Welcome studio'))
+    assert.equal(body.querySelector('.of-map-room[aria-current="location"]')?.textContent, '迎宾工作室')
+
     locale.setActive('en')
     body = render(TaskBoard, boardProps, 'board', dom)
     assert.equal(body.querySelector('[role="dialog"][aria-label]')?.getAttribute('aria-label'), 'Task board')
     assert.ok(body.textContent.includes('Input list'))
     assert.equal(body.querySelector('input[placeholder]')?.getAttribute('placeholder'), 'Name')
+    body = render(OfficeOverlay, upstairsProps, 'office-upstairs-fixture', dom)
+    assert.equal(body.querySelector('.of-location-copy h1')?.textContent, 'Atlas Group')
+    assert.equal(body.querySelector('.of-hud-heading .of-hud-icon')?.getAttribute('aria-label'), 'Collapse map')
+    assert.ok(body.textContent.includes('New group, new office'))
+    assert.equal(officeRoomDisplayName({ id: 'work-1', name: 'Welcome studio' }), 'Welcome studio')
   } finally {
     off()
     delete globalThis.window
