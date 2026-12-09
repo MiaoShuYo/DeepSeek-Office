@@ -5,6 +5,26 @@
 export const NAMESPACE = 'ds-bot'
 
 const ZH = {
+  // Task board
+  'Task board': '任务看板',
+  'Plan work across your team. Moving a task never starts an agent.': '按团队阶段管理任务。移动卡片不会启动 Agent。',
+  'Add task': '新增任务',
+  'Edit task': '编辑任务',
+  Title: '标题',
+  Description: '描述',
+  Owner: '负责人',
+  Labels: '标签',
+  'Comma separated': '用逗号分隔',
+  'Due date': '截止日期',
+  'Related session': '关联会话',
+  None: '无',
+  Stage: '阶段',
+  'Save task': '保存任务',
+  'Session linked': '打开关联会话',
+  'Move to': '移动到',
+  'Move {title} to': '将 {title} 移动到',
+  'Loading group task board…': '正在加载组看板…',
+  Refresh: '刷新',
   // Pixel office
   'DeepSeek Office': 'DeepSeek Office',
   'Office building': '办公室大楼',

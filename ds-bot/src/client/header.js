@@ -14,6 +14,9 @@ import { BuildingIcon } from './office/index.js'
 // The pill's tail: a → that springs in on hover, flipping to ← while details are open.
 const GoArrow = () => h('svg', { width: 14, height: 14, viewBox: '-12 -12 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M-7 0H7M2 -5L7 0L2 5' }))
 
+const TaskBoardIcon = () => h('svg', { width: 16, height: 16, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+  h('rect', { x: 3.5, y: 4, width: 13, height: 12, rx: 1.5 }),
+  h('path', { d: 'M8 4.5v11M12.5 4.5v11M5.5 7h.5M9.5 9h1M14 7h.5' }))
 // How long the pill says "Memory updated" after the change reaches this window.
 const MEMORY_NOTICE_MS = 3_200
 const noNews = select => select({})
@@ -105,6 +108,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     h(NewMessagePills, { key: sessionId, sessionId, useSessions, useUi, useTurnClock }),
     h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, useRoster, useSessionStatus, useSession, useLive, actions }),
     room ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Visit office'), title: t('Visit office'), onClick: () => actions.openOffice(room.id) }, h(BuildingIcon)) : null,
+    room ? h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Task board'), title: t('Task board'), onClick: () => actions.openTaskBoard(room.id) }, h(TaskBoardIcon)) : null,
     // DSH's way into its right sidebar sits in the session header this pill replaces.
     actions.hasRightSidebar?.()
       ? h('button', { type: 'button', className: 'bt-icon-btn bt-head-side', 'data-bt-right-sidebar': '', 'aria-label': t('Show or hide the right sidebar'), title: t('Right sidebar'), onClick: () => actions.toggleRightSidebar() }, h(SidePanelIcon))

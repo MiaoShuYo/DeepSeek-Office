@@ -43,6 +43,9 @@ test('apply registers listeners, tools, and effects in a fixed order', (t) => {
     'effect ds-bot: identity section',
     'prompt bot-identity 640',
     'on agent/pre-step (prepend)',
+    'tool task_board_list',
+    'tool task_board_create',
+    'tool task_board_update',
     'tool list_bots',
     'tool message_bot',
     'tool stop_bot',
@@ -147,6 +150,37 @@ test('the client channel answers from the saved state', async (t) => {
   assert.equal((await call('browser-wait', { clientId: 'w' })).error.code, 'bot/browser-off')
 })
 
+test("browser API writes share cards with the registered Agent tools", async (t) => {
+  const team = {
+    ...TEAM,
+    rooms: {
+      "team-a": {
+        id: "team-a", name: "Build", members: ["m1", "b2"], admin: "m1",
+        mode: "everyone", notice: "", named: true, sessions: { b2: "group-session-a" }, log: [],
+      },
+    },
+  }
+  const { ctx, call, stop } = start(team)
+  t.after(stop)
+  for (const name of ["task_board_list", "task_board_create", "task_board_update"]) {
+    assert.equal(typeof ctx.registeredTools.get(name)?.execute, "function", name + " is registered")
+  }
+
+  const browserCreate = await call("task-board-create", { roomId: "team-a", card: { title: "Cross-path task" } })
+  assert.equal(browserCreate.ok, true, JSON.stringify(browserCreate.error))
+  const card = browserCreate.value
+  const exec = { agent: { id: "group-session-a" } }
+  const agentList = ctx.registeredTools.get("task_board_list").execute
+  const agentUpdate = ctx.registeredTools.get("task_board_update").execute
+
+  assert.equal(JSON.parse(await agentList({}, exec))[0].id, card.id)
+  await agentUpdate({ id: card.id, stage: "Testing" }, exec)
+  const browserList = await call("task-board-list", { roomId: "team-a" })
+  assert.equal(browserList.ok, true)
+  assert.equal(browserList.value[0].stage, "Testing")
+
+  await assert.rejects(agentList({}, { agent: { id: "b2" } }), /authorized group member/)
+})
 const TEAM = {
   version: 1,
   mainBotId: 'm1',

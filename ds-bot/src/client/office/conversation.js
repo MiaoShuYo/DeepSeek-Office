@@ -65,7 +65,7 @@ export function OfficeGroupChat({ roomId, sessionId = roomId, actions, SessionPr
       body ? h(phoneScope().Provider, { value: body({ binding: state.binding, actions, sessionId }) }, content) : content))
 }
 
-export function OfficeChatPanel({ board, floor, member, onClose, onBoard, active = true, ...props }) {
+export function OfficeChatPanel({ board, floor, member, onClose, onBoard, onTaskBoard, active = true, ...props }) {
   const ref = useRef(null)
   const [privateChat, setPrivateChat] = useState(true)
   useOfficeDialog(ref, board && active)
@@ -77,6 +77,7 @@ export function OfficeChatPanel({ board, floor, member, onClose, onBoard, active
           h('button', { type: 'button', 'aria-pressed': privateChat, onClick: () => setPrivateChat(true) }, 'Private'),
           h('button', { type: 'button', 'aria-pressed': !privateChat, onClick: () => setPrivateChat(false) }, `Group @${member.bot.name}`)) : null,
           !member && !board ? h('button', { type: 'button', className: 'of-text-button', onClick: onBoard }, 'Open display') : null,
+          !member && !board && onTaskBoard ? h('button', { type: 'button', className: 'of-text-button', onClick: () => onTaskBoard(floor.id) }, 'Task board') : null,
           h('button', { type: 'button', className: 'of-button', onClick: onClose }, member ? 'Leave conversation' : board ? 'Close display' : 'End meeting'))),
       h('div', { className: 'of-chat-content' },
         !member ? h('aside', { className: 'of-meeting-person', 'aria-hidden': true },

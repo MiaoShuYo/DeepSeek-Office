@@ -37,6 +37,7 @@ import { noticeApprovals } from './approval-notices.js'
 import { OfficeOverlay } from './office/index.js'
 import { officeNavigation } from './office/navigation.js'
 import { OfficeConversation } from './office/conversation.js'
+import { TASK_BOARD_CSS } from './task-board.js'
 import { createMeetingSpeech } from '../shared/office/meeting.js'
 import { watchOfficeSession } from './office/feed.js'
 import { OFFICE_CSS } from './office/styles.js'
@@ -54,7 +55,7 @@ export function apply(ctx) {
   let seenAt = seenStore.read()
   // `details` is the panel's subject (a Session id); `view` picks details or the
   // subject Bot's browser inside it.
-  const ui = createSource({ office: null, details: null, view: 'details', renaming: false, tab: null, newChat: null, exchange: null, menu: null, voice: null, palette: null, quote: null, settings: null, memory: null, toast: null, signIn: null, renameAgent: null, unread: unreadStore.read(), reactions: reactionStore.read(), visits: {} })
+  const ui = createSource({ office: null, details: null, view: 'details', renaming: false, tab: null, newChat: null, exchange: null, menu: null, voice: null, palette: null, quote: null, settings: null, memory: null, taskBoard: false, toast: null, signIn: null, renameAgent: null, unread: unreadStore.read(), reactions: reactionStore.read(), visits: {} })
   // Bot mode paints the whole team surface; Agent mode withdraws every slot and
   // style so the shell's own interface returns. `plain` stays false until a Bot-mode
   // view hosts a plain session, which drops only the conversation replacements.
@@ -347,6 +348,8 @@ export function apply(ctx) {
   }
   const officeSpeech = createMeetingSpeech()
   const actions = {
+    openTaskBoard: roomId => ui.set(state => ({ ...state, taskBoard: true, taskBoardRoomId: typeof roomId === 'string' ? roomId : null, newChat: null, exchange: null, menu: null, palette: null })),
+    closeTaskBoard: () => ui.set(state => state.taskBoard ? { ...state, taskBoard: false, taskBoardRoomId: null } : state),
     retainOfficeChat: id => ctx.sessions.retain(id, { source: 'controllerOperation' }),
     officeImageUrl: (sessionId, attachment) => ctx.uiConversation.imageUrl(sessionId, attachment),
     watchOfficeSession: (target, handlers) => watchOfficeSession(ctx.sessions, target, handlers),
@@ -789,6 +792,7 @@ export function apply(ctx) {
     () => installCompiledStyles(MODEL_CSS + FOLDER_CSS + BOT_SETTINGS_CSS + GROUP_SETTINGS_CSS, 'models'),
     () => installCompiledStyles(USAGE_CSS, 'usage'),
     () => installCompiledStyles(SCHEDULE_CSS, 'schedules'),
+    () => installCompiledStyles(TASK_BOARD_CSS, 'task-board'),
     () => installCompiledStyles(FEEDBACK_CSS, 'feedback'),
     () => installCompiledStyles(ABOUT_CSS, 'about'),
     () => installCompiledStyles(MEMBER_CSS, 'members'),

@@ -9,6 +9,7 @@ import { ContextMenu } from './context-menu.js'
 import { PANEL_LINGER_MS, BotPanel } from './browser-pane.js'
 import { MemoryDialog } from './memory-panel.js'
 import { useLinger } from './motion.js'
+import { TaskBoard } from './task-board.js'
 
 // How long a closing dialog or menu stays for its exit (see their [data-leaving] CSS).
 const DIALOG_EXIT_MS = 160
@@ -17,6 +18,7 @@ const MENU_EXIT_MS = 120
 export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useRegistry, useBrowserPages, useBrowserTabs, useUpdate, actions }) {
   const roster = useRoster(value => value)
   const ui = useUi(value => value)
+  const sessionList = useSessions(value => value)
   useRegistry(value => value)
   const current = useSessions(list => Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
   // An open panel follows the conversation in the main view. Only a change of the
@@ -39,6 +41,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   const [memory, memoryLeaving] = useLinger(ui.memory && roster.byId[ui.memory] ? ui.memory : null, DIALOG_EXIT_MS)
   const [menu, menuLeaving] = useLinger(ui.menu, MENU_EXIT_MS)
   return h(Fragment, null,
+    ui.taskBoard ? createPortal(h(TaskBoard, { key: `${[...(roster.bots ?? []).map(bot => bot.id), ...(roster.rooms ?? []).map(room => room.id)].sort().join('|')}:${ui.taskBoardRoomId ?? 'local'}`, roster, roomId: ui.taskBoardRoomId, sessions: sessionList.ids.map(id => sessionList.byId[id]).filter(Boolean), onClose: actions.closeTaskBoard, onOpenSession: id => { actions.closeTaskBoard(); actions.openSession(id) } }), document.body) : null,
     pane ? createPortal(h(BotPanel, { pane, leaving: open === null, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages }), document.body) : null,
     ui.newChat ? createPortal(h(NewChat, { key: ui.newChat, mode: ui.newChat, roster, actions }), document.body) : null,
     ui.palette ? createPortal(h(CommandPalette, { key: ui.palette.token, start: ui.palette.query, token: ui.palette.token, roster, actions, useSessions }), document.body) : null,

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { questionReply } from './parts.js'
 import { COLORS, EXTRA_COLORS, ROUTE } from './constants.js'
+import { installTaskBoard } from './task-board.js'
 
 const LANGUAGES = { zh: 'Chinese (简体中文)', en: 'English' }
 
@@ -18,6 +19,7 @@ export function errorCode(error) {
 
 export function install(rt) {
   const { ctx, state } = rt
+  const taskBoard = installTaskBoard(rt)
 
   // The DSH interface language of the last browser that asked for the team.
   let uiLocale
@@ -80,7 +82,7 @@ export function install(rt) {
   })
   // What a host that only reads the team may still answer.
   // Updates change the dsh profile, not the team, so a reading host may run them too.
-  const READS = new Set(['state', 'models', 'efforts', 'earlier', 'room-progress', 'office-presence', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer'])
+  const READS = new Set(['state', 'models', 'efforts', 'earlier', 'room-progress', 'office-presence', 'exchange', 'exchange-text', 'file-text', 'usage', 'schedules', 'memory-view', 'browser-wait', 'browser-result', 'task-board-list', 'diagnostics', 'diagnostics-log', 'diagnostics-clear', 'update-check', 'update-install', 'dsh-update-install', 'repo-stars', 'approval-answer'])
 
   function setPrefs(body) {
     if (body.theme !== undefined) {
@@ -331,6 +333,12 @@ export function install(rt) {
         case 'browser-result':
           if (rt.browserChannel === undefined) return fail('Bot browsers are off on this host', 'bot/browser-off')
           return ok(rt.browserChannel.result(body))
+        case 'task-board-list':
+          return ok(await taskBoard.listForBrowser(body.roomId))
+        case 'task-board-create':
+          return ok(await taskBoard.createForBrowser(body.roomId, body.card ?? {}))
+        case 'task-board-update':
+          return ok(await taskBoard.updateForBrowser(body.roomId, body.card ?? {}))
         case 'diagnostics':
           await rt.load()
           return ok(await rt.diagnostics.report(body))

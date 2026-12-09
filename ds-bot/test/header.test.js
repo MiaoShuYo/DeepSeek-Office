@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -63,4 +64,45 @@ test('the Bot header has the right sidebar toggle that DSH keeps in the header i
 
 test('without DSH\'s right sidebar the Bot header shows no toggle', () => {
   assert.equal(sideButton(header({ hasRightSidebar: () => false, toggleRightSidebar: () => {} })), null)
+})
+
+const buttonByLabel = (node, label) => {
+  if (node === null || typeof node !== 'object') return null
+  if (node.props?.['aria-label'] === label) return node
+  for (const child of node.children ?? []) {
+    const found = buttonByLabel(child, label)
+    if (found) return found
+  }
+  return null
+}
+
+test('the group header opens the shared task board for its current room', () => {
+  const room = { id: 'group-room-1', name: 'Build team', members: [] }
+  roster.roomsById.a = room
+  try {
+    const opened = []
+    const tree = header({ openTaskBoard: id => opened.push(id), openOffice: id => opened.push(`office:${id}`), hasRightSidebar: () => false })
+    const board = buttonByLabel(tree, 'Task board')
+    assert.ok(board)
+    assert.equal(board.props.title, 'Task board')
+    board.props.onClick()
+    assert.deepEqual(opened, ['group-room-1'])
+    const office = buttonByLabel(tree, 'Visit office')
+    assert.ok(office)
+    office.props.onClick()
+    assert.deepEqual(opened, ['group-room-1', 'office:group-room-1'])
+  } finally {
+    delete roster.roomsById.a
+  }
+})
+
+test('a direct chat header has no task board button', () => {
+  delete roster.roomsById.a
+  const tree = header({ hasRightSidebar: () => false })
+  assert.equal(buttonByLabel(tree, 'Task board'), null)
+})
+
+test('header room buttons restore hit testing and opt out of Electron drag regions', () => {
+  const css = readFileSync(new URL('../src/client/styles.js', import.meta.url), 'utf8')
+  assert.match(css, /\.bt-head>\.bt-icon-btn\{pointer-events:auto;-webkit-app-region:no-drag\}/)
 })

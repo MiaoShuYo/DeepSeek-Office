@@ -6,6 +6,7 @@ import { COLORS, EXTRA_COLORS, MESSAGE_INLINE_MAX, ROOM_MODES, SOURCE_KIND } fro
 import { absoluteLinks } from './links.js'
 import { unquote } from './text.js'
 import { mentionSpans } from '../shared/mentions.js'
+import { installTaskBoard } from './task-board.js'
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
@@ -23,6 +24,28 @@ const WORK_DIR_PARAM = { type: 'string', description: 'Full path of the folder t
 
 export function install(rt) {
   const { ctx, state } = rt
+  const taskBoard = installTaskBoard(rt)
+
+  // These tools are scoped by the actual calling group Session in task-board.js;
+  // callers cannot select a room id or use a direct-chat Session as a proxy.
+  ctx.tools.register(defineTool({
+    name: 'task_board_list',
+    description: 'List task cards in the group you are currently working in.',
+    parameters: {}, output,
+    async execute(_args, exec) { return JSON.stringify(await taskBoard.list(exec), null, 2) },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'task_board_create',
+    description: 'Create a task card in the current group task board.',
+    parameters: { title: { type: 'string', required: true }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, stage: { type: 'string' } }, output,
+    async execute(args, exec) { return JSON.stringify(await taskBoard.create(exec, args), null, 2) },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'task_board_update',
+    description: 'Update a task card in the current group task board, including moving it to another stage.',
+    parameters: { id: { type: 'string', required: true }, title: { type: 'string' }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, stage: { type: 'string' } }, output,
+    async execute(args, exec) { return JSON.stringify(await taskBoard.update(exec, args), null, 2) },
+  }))
 
   const callerBot = (exec) => rt.botOf(rt.selfOf(exec.agent?.id))
   const callerRoom = (exec) => {
