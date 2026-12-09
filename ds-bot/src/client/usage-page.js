@@ -5,7 +5,7 @@ import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { reducedMotion, useGlide } from './motion.js'
 import { dateLocale, t } from './i18n.js'
-import { DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, mondayOf, percent, spanRange, summarize, tokensOf } from './usage-data.js'
+import { DAY_MS, HOUR, HOUR_MS, MODEL, OWNER, RANGES, compact, dayKey, hourMs, mondayOf, percent, spanRange, summarize, summarizeCosts, tokensOf } from './usage-data.js'
 
 // Usage page: the host's ledger as hourly rows, summed here by hour, day, week, or
 // month, over a preset range or days picked on a calendar. The overview stacks the
@@ -231,6 +231,62 @@ function ListCard({ title, count, index, children }) {
     h('div', { className: 'bt-us-rows' }, children))
 }
 
+function costText(amount, currency) {
+  const format = amount !== 0 && Math.abs(amount) < 0.01
+    ? new Intl.NumberFormat(dateLocale(), { maximumSignificantDigits: 8 })
+    : new Intl.NumberFormat(dateLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 6 })
+  return `${format.format(amount)} ${currency}`
+}
+
+function CostTokens({ sum }) {
+  return h('div', { className: 'bt-us-cost-tokens' },
+    h('span', null, t('Input {count}', { count: full(sum.input) })),
+    h('span', null, t('Cache read {count}', { count: full(sum.cacheRead) })),
+    h('span', null, t('Cache write {count}', { count: full(sum.cacheWrite) })),
+    h('span', null, t('Output {count}', { count: full(sum.output) })))
+}
+
+function CostEntity({ entity }) {
+  return h('details', { className: 'bt-us-cost-entity' },
+    h('summary', null,
+      h('span', { className: 'bt-us-cost-name' }, entity.name),
+      h('span', { className: 'bt-us-cost-total' }, t('{count} tokens · {calls} calls', { count: full(entity.total), calls: full(entity.calls) }))),
+    h('div', { className: 'bt-us-cost-body' },
+      h(CostTokens, { sum: entity }),
+      entity.estimates.length > 0 ? h('div', { className: 'bt-us-cost-state' }, t('Estimated cost'), ': ', entity.estimates.map(item => costText(item.amount, item.currency)).join(' · '), ` (${full(entity.estimatedCalls)} ${t('calls')} · ${full(entity.estimatedTokens)} ${t('tokens')})`) : null,
+      entity.unpricedCalls > 0 ? h('div', { className: 'bt-us-cost-state bt-us-cost-unpriced' }, t('Unpriced: {calls} calls · {tokens} tokens', { calls: full(entity.unpricedCalls), tokens: full(entity.unpricedTokens) })) : null,
+      entity.routes.map(route => h('div', { key: route.key, className: 'bt-us-cost-route' },
+        h('div', { className: 'bt-us-cost-route-title' },
+          h('b', null, `${route.providerName} · ${route.modelName}`),
+          h('span', null, `${route.provider} / ${route.model} · ${kindLabel(route.use, true)}${entity.kind === 'group' ? ` · ${t('Agent')}: ${route.owner}` : ''}`)),
+        h(CostTokens, { sum: route }),
+        route.status === 'estimated'
+          ? h('div', { className: 'bt-us-cost-state' }, t('Estimated cost'), ': ', costText(route.estimatedByCurrency.get(route.currency) ?? 0, route.currency), ` (${full(route.estimatedCalls)} ${t('calls')} · ${full(route.estimatedTokens)} ${t('tokens')})`)
+          : h('div', { className: 'bt-us-cost-state bt-us-cost-unpriced' }, t('Unpriced: {calls} calls · {tokens} tokens', { calls: full(route.unpricedCalls), tokens: full(route.unpricedTokens) }))))))
+}
+
+function CostsCard({ entries, by, onBy, view, route, draft, onRoute, onDraft, onSave, onDisable, busy, error, saved }) {
+  const routeRate = route && view.rates.find(rate => rate.provider === route.provider && rate.model === route.model)
+  return h('section', { className: 'bt-us-card bt-us-costs' },
+    h('div', { className: 'bt-us-card-head' }, h('h3', null, t('Token and cost report'), h('span', null, t('Estimates · no currency conversion'))),
+      h(Tabs, { label: t('Usage totals by'), value: by, onChange: onBy, options: [['agent', t('By Agent')], ['group', t('By group')]] })),
+    h('p', { className: 'bt-us-cost-note' }, t('Rates are optional estimates from your own rate card. DSH does not report provider-billed costs. A saved rate applies from its save time; earlier calls stay unpriced.')),
+    entries.length ? h('div', { className: 'bt-us-cost-list' }, entries.map(entity => h(CostEntity, { key: entity.key, entity }))) : h('div', { className: 'bt-us-none' }, t('No calls in this range.')),
+    h('details', { className: 'bt-us-rate-editor' },
+      h('summary', null, t('Configure estimate rates')),
+      h('p', { className: 'bt-us-cost-note' }, t('Set a separate rate for each exact provider and model recorded in this Usage ledger. Prices are entered per million tokens.')),
+      view.models.length ? h('form', { className: 'bt-us-rate-form', onSubmit: event => { event.preventDefault(); void onSave() } },
+        h('label', null, t('Recorded route'), h('select', { value: route?.key ?? '', onChange: event => onRoute(event.target.value) }, view.models.map(model => h('option', { key: model.key, value: model.key }, `${model.provider} / ${model.model}`)))),
+        h('label', null, t('Currency code'), h('input', { value: draft.currency, maxLength: 3, autoComplete: 'off', placeholder: 'USD', onChange: event => onDraft({ ...draft, currency: event.target.value }) })),
+        ...[['input', t('Input per 1M')], ['cacheRead', t('Cache read per 1M')], ['cacheWrite', t('Cache write per 1M')], ['output', t('Output per 1M')]].map(([key, label]) => h('label', { key }, label, h('input', { type: 'text', inputMode: 'decimal', pattern: '(?:0|[1-9]\\d{0,11})(?:\\.\\d{1,8})?', value: draft[key], onChange: event => onDraft({ ...draft, [key]: event.target.value }) }))),
+        h('div', { className: 'bt-us-rate-actions' },
+          h('button', { type: 'submit', disabled: busy || !route || !draft.currency || ['input', 'cacheRead', 'cacheWrite', 'output'].some(key => draft[key] === '') }, busy ? t('Saving…') : t('Save estimate rate')),
+          routeRate ? h('button', { type: 'button', disabled: busy, onClick: () => void onDisable() }, t('Disable current rate')) : null),
+        error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
+        saved ? h('div', { className: 'bt-us-cost-state', role: 'status' }, t('Rate saved; it applies to future calls.')) : null)
+        : h('div', { className: 'bt-us-none' }, t('No recorded provider and model routes yet.'))))
+}
+
 // One Bot, group chat, or model: its face inside a ring as long as its share of the range.
 function Profile({ face, share, range }) {
   const arc = Math.max(0, Math.min(1, share)) * RING
@@ -401,6 +457,13 @@ export function UsagePage({ roster, actions, focusId }) {
   const [span, setSpan] = useState(null)
   const [picking, setPicking] = useState(false)
   const [by, setBy] = useState('bot')
+  const [costBy, setCostBy] = useState('agent')
+  const [costRouteKey, setCostRouteKey] = useState('')
+  const [rateDraft, setRateDraft] = useState({ currency: '', input: '', cacheRead: '', cacheWrite: '', output: '' })
+  const [rateBusy, setRateBusy] = useState(false)
+  const [rateError, setRateError] = useState('')
+  const [rateSaved, setRateSaved] = useState(false)
+  const [reload, setReload] = useState(0)
   const tabs = useRef(null)
   const focus = focusOf(focusId)
   useEffect(() => {
@@ -423,7 +486,33 @@ export function UsagePage({ roster, actions, focusId }) {
     }
     void load()
     return () => { stopped = true; clearTimeout(timer) }
-  }, [])
+  }, [reload])
+
+  const costRoute = view?.models.find(model => model.key === costRouteKey) ?? view?.models[0]
+  const costRate = costRoute && view?.rates.find(rate => rate.provider === costRoute.provider && rate.model === costRoute.model)
+  useEffect(() => {
+    if (!costRoute) return
+    if (costRouteKey !== costRoute.key) setCostRouteKey(costRoute.key)
+    setRateDraft(costRate
+      ? { currency: costRate.currency, input: costRate.input, cacheRead: costRate.cacheRead, cacheWrite: costRate.cacheWrite, output: costRate.output }
+      : { currency: '', input: '', cacheRead: '', cacheWrite: '', output: '' })
+  }, [costRoute?.key, costRate?.id])
+
+  const updateRate = async enabled => {
+    if (!costRoute) return
+    setRateBusy(true)
+    setRateError('')
+    setRateSaved(false)
+    try {
+      await actions.usageRateSet({ provider: costRoute.provider, model: costRoute.model, ...rateDraft, ...(enabled ? {} : { enabled: false }) })
+      setRateSaved(enabled)
+      setReload(value => value + 1)
+    } catch (failure) {
+      setRateError(failure?.message ?? String(failure))
+    } finally {
+      setRateBusy(false)
+    }
+  }
 
   const today = view?.now.slice(0, 10)
   const range = rangeId === 'custom' && span
@@ -495,6 +584,7 @@ export function UsagePage({ roster, actions, focusId }) {
     })
     return { faces, models, ownerAt, modelAt, face, keep, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest }
   }, [view, rangeId, span, by, focusId, roster])
+  const costEntries = useMemo(() => view ? summarizeCosts(view, range, costBy) : [], [view, rangeId, span, costBy])
   // A Bot or model opens at the top of its page, and so does the way back.
   const root = useRef(null)
   useEffect(() => { root.current?.closest('.bt-settings-scroll')?.scrollTo?.({ top: 0 }) }, [focusId])
@@ -578,7 +668,8 @@ export function UsagePage({ roster, actions, focusId }) {
             bots.length > 0 && rest.length > 0 ? h('div', { className: 'bt-us-split', role: 'separator' }) : null,
             rest.map((entry, index) => ownerRow(entry, bots.length + index))),
           h(ListCard, { title: t('Models'), count: usedModels.length, index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)),
-        h(Heat, { key: 'heat', view, keep, paint: 'var(--bt-accent)', index: 4 })),
+        h(Heat, { key: 'heat', view, keep, paint: 'var(--bt-accent)', index: 4 }),
+        h(CostsCard, { key: 'costs', entries: costEntries, by: costBy, onBy: setCostBy, view, route: costRoute, draft: rateDraft, onRoute: key => { setCostRouteKey(key); const selected = view.models.find(model => model.key === key); const rate = selected && view.rates.find(item => item.provider === selected.provider && item.model === selected.model); setRateDraft(rate ? { currency: rate.currency, input: rate.input, cacheRead: rate.cacheRead, cacheWrite: rate.cacheWrite, output: rate.output } : { currency: '', input: '', cacheRead: '', cacheWrite: '', output: '' }); setRateSaved(false) }, onDraft: value => { setRateDraft(value); setRateSaved(false) }, onSave: () => updateRate(true), onDisable: () => updateRate(false), busy: rateBusy, error: rateError, saved: rateSaved })),
     ]
   }
 
@@ -730,6 +821,34 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-skel-sheet>.bt-us-pair>.bt-us-skel:last-child{border-radius:0 0 16px 0}
 .bt-us-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:72px 16px;text-align:center;font-size:13px;line-height:18px;color:var(--bt-ink-3)}
 .bt-us-empty b{margin-top:6px;font-size:15px;font-weight:600;color:var(--bt-ink)}
+.bt-us-costs{gap:10px}
+.bt-us-costs .bt-us-card-head{align-items:flex-start;flex-wrap:wrap}
+.bt-us-costs .bt-us-card-head h3{flex-wrap:wrap}
+.bt-us-cost-note{margin:0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
+.bt-us-cost-list{display:flex;flex-direction:column;gap:5px}
+.bt-us-cost-entity,.bt-us-rate-editor{padding:10px 12px;border:1px solid var(--bt-line);border-radius:12px;background:color-mix(in srgb,var(--bt-card) 82%,var(--bt-hover))}
+.bt-us-cost-entity>summary,.bt-us-rate-editor>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;list-style:none}
+.bt-us-cost-entity>summary::-webkit-details-marker,.bt-us-rate-editor>summary::-webkit-details-marker{display:none}
+.bt-us-cost-name{min-width:0;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-us-cost-total{flex:none;font-size:12px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
+.bt-us-cost-body{display:flex;flex-direction:column;gap:7px;padding:12px 2px 2px}
+.bt-us-cost-tokens{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-us-cost-state{font-size:12px;line-height:17px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
+.bt-us-cost-unpriced{color:var(--bt-ink-3)}
+.bt-us-cost-route{display:flex;flex-direction:column;gap:4px;padding:8px 0;border-top:1px solid var(--bt-line)}
+.bt-us-cost-route-title{display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0}
+.bt-us-cost-route-title b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600}
+.bt-us-cost-route-title span{flex:none;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--bt-ink-3)}
+.bt-us-rate-editor{margin-top:2px}
+.bt-us-rate-editor>summary{justify-content:flex-start;font-size:12px;font-weight:600}
+.bt-us-rate-editor>.bt-us-cost-note{margin:10px 0}
+.bt-us-rate-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:9px;margin-top:12px}
+.bt-us-rate-form label{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:11px;color:var(--bt-ink-3)}
+.bt-us-rate-form input,.bt-us-rate-form select{width:100%;height:32px;box-sizing:border-box;padding:0 9px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px}
+.bt-us-rate-actions{display:flex;align-items:end;gap:7px;flex-wrap:wrap;grid-column:1/-1}
+.bt-us-rate-actions button{min-height:32px;padding:0 11px;border:0;border-radius:8px;background:var(--bt-accent);color:var(--bt-on-accent,#fff);font:inherit;font-size:12px;cursor:pointer}
+.bt-us-rate-actions button+button{background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-us-rate-actions button:disabled{opacity:.45;cursor:default}
 @keyframes bt-us-in{from{opacity:0;transform:translateY(6px)}}
 @keyframes bt-us-grow{from{transform:scaleY(0)}}
 @keyframes bt-us-fill{from{transform:scaleX(0)}}

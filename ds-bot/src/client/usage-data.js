@@ -140,6 +140,92 @@ export function summarize(view, range, keep = () => true, seriesOf = () => 'all'
   return result
 }
 
+const blankCost = () => ({
+  input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, calls: 0,
+  estimatedCalls: 0, estimatedTokens: 0, unpricedCalls: 0, unpricedTokens: 0,
+  estimatedByCurrency: new Map(),
+})
+
+function addCost(sum, row) {
+  const total = row.input + row.cacheRead + row.cacheWrite + row.output
+  sum.input += row.input
+  sum.cacheRead += row.cacheRead
+  sum.cacheWrite += row.cacheWrite
+  sum.output += row.output
+  sum.total += total
+  sum.calls += row.calls
+  if (row.status === 'estimated' && typeof row.currency === 'string' && Number.isFinite(row.amount)) {
+    sum.estimatedCalls += row.calls
+    sum.estimatedTokens += total
+    sum.estimatedByCurrency.set(row.currency, (sum.estimatedByCurrency.get(row.currency) ?? 0) + row.amount)
+  } else {
+    sum.unpricedCalls += row.calls
+    sum.unpricedTokens += total
+  }
+}
+
+// Agent totals combine that Agent's own and group Sessions. Group totals include only
+// group-kind Agent calls mapped to that room, never the member's private Sessions.
+export function summarizeCosts(view, range, by = 'agent') {
+  const { from, to } = spanOf(range, view.now)
+  const entities = new Map()
+  for (const row of view.costRows ?? []) {
+    if (row.hour < from || row.hour > to) continue
+    const owner = view.owners[row.owner]
+    if (!owner || !['bot', 'agent'].includes(owner.kind)) continue
+    let key
+    let name
+    let group = null
+    if (by === 'group') {
+      if (view.kinds[row.kind] !== 'group') continue
+      if (row.group === null || row.group === undefined) {
+        key = 'unassigned-group'
+        name = 'Unassigned group calls'
+      } else {
+        group = view.groups[row.group]
+        if (!group) continue
+        key = group.id
+        name = group.name
+      }
+    } else {
+      key = owner.key
+      name = owner.name
+    }
+    let entity = entities.get(key)
+    if (entity === undefined) {
+      entity = { key, name, kind: by, ...blankCost(), routesByKey: new Map() }
+      entities.set(key, entity)
+    }
+    addCost(entity, row)
+    const model = view.models[row.model]
+    const routeKey = [owner.key, model?.key ?? '', view.kinds[row.kind] ?? '', row.status, row.currency ?? '', row.rateId ?? ''].join('\n')
+    let route = entity.routesByKey.get(routeKey)
+    if (route === undefined) {
+      route = {
+        key: routeKey,
+        owner: owner.name,
+        provider: model?.provider ?? '',
+        model: model?.model ?? '',
+        modelName: model?.name ?? '',
+        providerName: model?.providerName ?? model?.provider ?? '',
+        use: view.kinds[row.kind] ?? '',
+        status: row.status,
+        currency: row.currency ?? null,
+        ...blankCost(),
+      }
+      entity.routesByKey.set(routeKey, route)
+    }
+    addCost(route, row)
+  }
+  return [...entities.values()]
+    .map(entity => ({
+      ...entity,
+      estimates: [...entity.estimatedByCurrency].sort(([a], [b]) => a.localeCompare(b)).map(([currency, amount]) => ({ currency, amount })),
+      routes: [...entity.routesByKey.values()].sort((a, b) => a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model) || a.owner.localeCompare(b.owner) || a.use.localeCompare(b.use)),
+    }))
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
+}
+
 function trimmed(value) {
   const text = value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)
   return text.includes('.') ? text.replace(/\.?0+$/, '') : text

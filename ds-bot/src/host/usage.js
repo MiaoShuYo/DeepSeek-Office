@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
-const LEDGER_VERSION = 2
+const LEDGER_VERSION = 3
 const PAGE_MESSAGES = 400
 const PAGE_TIMEOUT_MS = 20_000
 const SCAN_TIMEOUT_MS = 180_000
@@ -95,8 +95,9 @@ export function foldCalls(events, from = {}) {
 // One aggregate per Session, model, use, and quarter hour.
 function addTo(groups, row) {
   const slot = Math.floor(row.time / SLOT_MS)
-  const id = `${row.session}\n${row.provider}\n${row.model}\n${row.kind}\n${slot}`
-  const group = groups.get(id) ?? { session: row.session, provider: row.provider, model: row.model, kind: row.kind, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+  const rateId = row.rateId ?? 0
+  const id = `${row.session}\n${row.provider}\n${row.model}\n${row.kind}\n${rateId}\n${slot}`
+  const group = groups.get(id) ?? { session: row.session, provider: row.provider, model: row.model, kind: row.kind, rateId, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
   group.input += row.input
   group.cacheRead += row.cacheRead
   group.cacheWrite += row.cacheWrite
@@ -105,11 +106,35 @@ function addTo(groups, row) {
   groups.set(id, group)
 }
 
+const sameRate = (a, b) => a !== undefined && a.enabled === b.enabled && a.currency === b.currency
+  && a.input === b.input && a.cacheRead === b.cacheRead && a.cacheWrite === b.cacheWrite && a.output === b.output
+
+function latestRate(rows, provider, model, at = Infinity) {
+  let latest
+  for (const row of rows) {
+    if (row.provider !== provider || row.model !== model || row.effectiveFrom > at) continue
+    if (latest === undefined || row.effectiveFrom > latest.effectiveFrom || (row.effectiveFrom === latest.effectiveFrom && row.id > latest.id)) latest = row
+  }
+  return latest
+}
+
+function currentRates(rows) {
+  const latest = new Map()
+  for (const row of rows) {
+    const key = `${row.provider}\n${row.model}`
+    const before = latest.get(key)
+    if (before === undefined || row.effectiveFrom > before.effectiveFrom || (row.effectiveFrom === before.effectiveFrom && row.id > before.id)) latest.set(key, row)
+  }
+  return [...latest.values()].filter(row => row.enabled).sort((a, b) => a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model))
+}
+
 function memoryLedger() {
   const calls = new Map()
   const marks = new Map()
   const owners = new Map()
   const kinds = new Map()
+  const groupsBySession = new Map()
+  const rateRows = []
   return {
     mark: session => marks.get(session),
     commit(session, { rows, reset, mark }) {
@@ -122,10 +147,25 @@ function memoryLedger() {
     setOwner: (session, owner) => owners.set(session, owner),
     kinds: () => new Map(kinds),
     setKind: (session, kind) => kinds.set(session, kind),
+    sessionGroups: () => new Map(groupsBySession),
+    setGroup: (session, group) => groupsBySession.set(session, group),
+    rateAt(provider, model, at) {
+      const row = latestRate(rateRows, provider, model, at)
+      return row?.enabled ? row : undefined
+    },
+    rate: id => rateRows.find(row => row.id === id),
+    rates: () => currentRates(rateRows),
+    setRate(rate, at) {
+      const previous = latestRate(rateRows, rate.provider, rate.model)
+      if (sameRate(previous, rate)) return previous
+      const row = { ...rate, id: (rateRows.at(-1)?.id ?? 0) + 1, effectiveFrom: Math.max(at, (previous?.effectiveFrom ?? -1) + 1) }
+      rateRows.push(row)
+      return row
+    },
     groups() {
       const groups = new Map()
       for (const row of calls.values()) addTo(groups, row)
-      return [...groups.values()]
+      return [...groups.values()].map(row => ({ ...row, ...groupsBySession.get(row.session) }))
     },
     close() {},
   }
@@ -138,20 +178,32 @@ function sqliteLedger(DatabaseSync, path) {
     // briefly, and the timeout must be armed before the WAL pragma can block.
     db.exec('PRAGMA busy_timeout = 5000')
     db.exec('PRAGMA journal_mode = WAL')
-    if (db.prepare('PRAGMA user_version').get().user_version !== LEDGER_VERSION) {
+    const version = db.prepare('PRAGMA user_version').get().user_version
+    if (version === 2) {
+      db.exec(`BEGIN;
+        ALTER TABLE calls ADD COLUMN rate_id INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE session_groups (session TEXT PRIMARY KEY, group_id TEXT NOT NULL, name TEXT NOT NULL);
+        CREATE TABLE rate_versions (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL, currency TEXT NOT NULL, input TEXT NOT NULL, cache_read TEXT NOT NULL, cache_write TEXT NOT NULL, output TEXT NOT NULL, effective_from INTEGER NOT NULL, enabled INTEGER NOT NULL);
+        CREATE INDEX rate_versions_route ON rate_versions (provider, model, effective_from);
+        PRAGMA user_version = ${LEDGER_VERSION};
+        COMMIT;`)
+    } else if (version === 0) {
       db.exec(`
-        DROP TABLE IF EXISTS calls;
-        DROP TABLE IF EXISTS marks;
-        DROP TABLE IF EXISTS owners;
-        DROP TABLE IF EXISTS kinds;
-        CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL);
+        BEGIN;
+        CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, rate_id INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX calls_session ON calls (session);
         CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL);
         CREATE TABLE owners (session TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
         CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);
-        PRAGMA user_version = ${LEDGER_VERSION};`)
+        CREATE TABLE session_groups (session TEXT PRIMARY KEY, group_id TEXT NOT NULL, name TEXT NOT NULL);
+        CREATE TABLE rate_versions (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL, currency TEXT NOT NULL, input TEXT NOT NULL, cache_read TEXT NOT NULL, cache_write TEXT NOT NULL, output TEXT NOT NULL, effective_from INTEGER NOT NULL, enabled INTEGER NOT NULL);
+        CREATE INDEX rate_versions_route ON rate_versions (provider, model, effective_from);
+        PRAGMA user_version = ${LEDGER_VERSION};
+        COMMIT;`)
+    } else if (version !== LEDGER_VERSION) {
+      throw new Error(`unsupported usage ledger version ${version}; existing data was left in place`)
     }
-    const put = db.prepare('INSERT OR REPLACE INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    const put = db.prepare('INSERT OR REPLACE INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output, rate_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const dropLogged = db.prepare('DELETE FROM calls WHERE session = ? AND live = 0')
     const getMark = db.prepare('SELECT through, fold, sealed FROM marks WHERE session = ?')
     const setMark = db.prepare('INSERT OR REPLACE INTO marks (session, through, fold, sealed) VALUES (?, ?, ?, ?)')
@@ -159,8 +211,13 @@ function sqliteLedger(DatabaseSync, path) {
     const putOwner = db.prepare('INSERT OR REPLACE INTO owners (session, owner, name) VALUES (?, ?, ?)')
     const allKinds = db.prepare('SELECT session, kind FROM kinds')
     const putKind = db.prepare('INSERT OR REPLACE INTO kinds (session, kind) VALUES (?, ?)')
-    const grouped = db.prepare(`SELECT session, provider, model, kind, time / ${SLOT_MS} AS slot, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, COUNT(*) AS calls FROM calls GROUP BY session, provider, model, kind, slot`)
-    const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output)
+    const allGroups = db.prepare('SELECT session, group_id AS id, name FROM session_groups')
+    const putGroup = db.prepare('INSERT OR REPLACE INTO session_groups (session, group_id, name) VALUES (?, ?, ?)')
+    const allRates = db.prepare('SELECT id, provider, model, currency, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, effective_from AS effectiveFrom, enabled FROM rate_versions')
+    const rateById = db.prepare('SELECT id, provider, model, currency, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, effective_from AS effectiveFrom, enabled FROM rate_versions WHERE id = ?')
+    const putRate = db.prepare('INSERT INTO rate_versions (provider, model, currency, input, cache_read, cache_write, output, effective_from, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    const grouped = db.prepare(`SELECT calls.session, calls.provider, calls.model, calls.kind, calls.rate_id AS rateId, session_groups.group_id AS id, session_groups.name AS name, calls.time / ${SLOT_MS} AS slot, SUM(calls.input) AS input, SUM(calls.cache_read) AS cacheRead, SUM(calls.cache_write) AS cacheWrite, SUM(calls.output) AS output, COUNT(*) AS calls FROM calls LEFT JOIN session_groups ON calls.session = session_groups.session GROUP BY calls.session, calls.provider, calls.model, calls.kind, calls.rate_id, session_groups.group_id, session_groups.name, slot`)
+    const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, row.rateId ?? 0)
     return {
       mark(session) {
         const row = getMark.get(session)
@@ -183,7 +240,26 @@ function sqliteLedger(DatabaseSync, path) {
       setOwner: (session, owner) => putOwner.run(session, owner.owner, owner.name),
       kinds: () => new Map(allKinds.all().map(row => [row.session, row.kind])),
       setKind: (session, kind) => putKind.run(session, kind),
-      groups: () => grouped.all().map(row => ({ ...row, slot: Number(row.slot) })),
+      sessionGroups: () => new Map(allGroups.all().map(row => [row.session, { id: row.id, name: row.name }])),
+      setGroup: (session, group) => putGroup.run(session, group.id, group.name),
+      rateAt(provider, model, at) {
+        const row = latestRate(allRates.all().map(item => ({ ...item, enabled: item.enabled === 1 })), provider, model, at)
+        return row?.enabled ? row : undefined
+      },
+      rate(id) {
+        const row = rateById.get(id)
+        return row === undefined ? undefined : { ...row, enabled: row.enabled === 1 }
+      },
+      rates: () => currentRates(allRates.all().map(row => ({ ...row, enabled: row.enabled === 1 }))),
+      setRate(rate, at) {
+        const history = allRates.all().map(row => ({ ...row, enabled: row.enabled === 1 }))
+        const previous = latestRate(history, rate.provider, rate.model)
+        if (sameRate(previous, rate)) return previous
+        const effectiveFrom = Math.max(at, (previous?.effectiveFrom ?? -1) + 1)
+        const result = putRate.run(rate.provider, rate.model, rate.currency, rate.input, rate.cacheRead, rate.cacheWrite, rate.output, effectiveFrom, rate.enabled ? 1 : 0)
+        return { ...rate, id: Number(result.lastInsertRowid), effectiveFrom }
+      },
+      groups: () => grouped.all().map(row => ({ ...row, slot: Number(row.slot), rateId: Number(row.rateId), ...(row.id === null ? { id: undefined, name: undefined } : {}) })),
       close: () => db.close(),
     }
   } catch (error) {
@@ -310,6 +386,29 @@ export function install(rt) {
     return owners
   }
 
+  // A group Session carries one stable room id; child Sessions inherit only from
+  // their logged parent, never from an Agent's other conversations.
+  function liveGroupOwners(listed, stored) {
+    const groups = new Map()
+    for (const room of Object.values(state.rooms)) {
+      const owner = { id: room.id, name: room.name }
+      for (const sessionId of Object.values(room.sessions ?? {})) groups.set(sessionId, owner)
+      for (const segments of Object.values(room.segments ?? {})) {
+        for (const segment of segments) groups.set(segment.sessionId, owner)
+      }
+    }
+    for (const [sessionId, group] of stored ?? []) if (!groups.has(sessionId)) groups.set(sessionId, group)
+    const parents = new Map((listed ?? []).filter(item => item.parentSessionId).map(item => [item.sessionId, item.parentSessionId]))
+    for (const sessionId of parents.keys()) {
+      if (groups.has(sessionId)) continue
+      let root = sessionId
+      for (let depth = 0; parents.has(root) && depth < 32; depth += 1) root = parents.get(root)
+      const found = groups.get(root)
+      if (found !== undefined) groups.set(sessionId, found)
+    }
+    return groups
+  }
+
   let listed = []
   let scanning
   let scannedAt = 0
@@ -369,7 +468,7 @@ export function install(rt) {
     if (events.length > 0 && events[0].seq !== from + 1) throw new Error(`the history of ${sessionId} came back with a gap`)
     const fold = foldCalls(events, mark?.fold)
     ledger.commit(sessionId, {
-      rows: fold.rows.map(row => ({ ...row, key: `${sessionId}#${row.key}`, session: sessionId, kind: 'turn' })),
+      rows: fold.rows.map(row => ({ ...row, rateId: ledger.rateAt(row.provider, row.model, row.time)?.id ?? 0, key: `${sessionId}#${row.key}`, session: sessionId, kind: 'turn' })),
       reset: fold.reset,
       mark: { through, fold: fold.state, sealed: sealable },
     })
@@ -388,6 +487,12 @@ export function install(rt) {
         listed = (await ctx.sessionController.list({}, signal)).items ?? []
       } catch (error) {
         rt.warn('ds-bot: usage could not list the Sessions: %s', error)
+      }
+      const storedGroups = ledger.sessionGroups()
+      const groups = liveGroupOwners(listed, storedGroups)
+      for (const [sessionId, group] of groups) {
+        const before = storedGroups.get(sessionId)
+        if (before?.id !== group.id || before?.name !== group.name) ledger.setGroup(sessionId, group)
       }
       const stored = ledger.owners()
       const owners = liveOwners(listed, stored)
@@ -478,6 +583,17 @@ export function install(rt) {
       }
       return modelIndex.get(key)
     }
+    const groups = []
+    const groupIndex = new Map()
+    const groupOf = call => {
+      if (typeof call.id !== 'string' || call.id === '') return null
+      if (!groupIndex.has(call.id)) {
+        groupIndex.set(call.id, groups.length)
+        const room = rt.roomOf(call.id)
+        groups.push({ id: call.id, key: call.id, name: room?.name ?? call.name ?? '', ...(room ? {} : { deleted: true }) })
+      }
+      return groupIndex.get(call.id)
+    }
     const kinds = []
     const kindIndex = new Map()
     const kindOf = (kind) => {
@@ -489,10 +605,15 @@ export function install(rt) {
     }
     const groupSessions = inGroup()
     const buckets = new Map()
+    const costRows = []
     const storedKinds = ledger.kinds()
     for (const group of ledger.groups()) {
       const kind = group.kind === 'turn' ? (groupSessions.has(group.session) || storedKinds.get(group.session) === 'group' ? 'group' : 'chat') : group.kind
-      const row = [hourOf(group.slot * SLOT_MS), ownerOf(group.session), modelOf(group.provider, group.model), kindOf(kind)]
+      const hour = hourOf(group.slot * SLOT_MS)
+      const owner = ownerOf(group.session)
+      const model = modelOf(group.provider, group.model)
+      const kindAt = kindOf(kind)
+      const row = [hour, owner, model, kindAt]
       const id = row.join('\n')
       const bucket = buckets.get(id) ?? [...row, 0, 0, 0, 0, 0]
       bucket[4] += group.input
@@ -501,11 +622,31 @@ export function install(rt) {
       bucket[7] += group.output
       bucket[8] += group.calls
       buckets.set(id, bucket)
+      const rate = group.rateId > 0 ? ledger.rate(group.rateId) : undefined
+      costRows.push({
+        hour,
+        owner,
+        group: groupOf(group),
+        model,
+        rateId: group.rateId,
+        kind: kindAt,
+        input: group.input,
+        cacheRead: group.cacheRead,
+        cacheWrite: group.cacheWrite,
+        output: group.output,
+        calls: group.calls,
+        status: rate?.enabled ? 'estimated' : 'unpriced',
+        currency: rate?.enabled ? rate.currency : null,
+        amount: rate?.enabled ? (group.input * Number(rate.input) + group.cacheRead * Number(rate.cacheRead) + group.cacheWrite * Number(rate.cacheWrite) + group.output * Number(rate.output)) / 1_000_000 : null,
+      })
     }
     return {
       owners,
       models,
       kinds,
+      groups,
+      rates: ledger.rates(),
+      costRows,
       // [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls]
       rows: [...buckets.values()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
       now: hourOf(Date.now()),
@@ -543,6 +684,9 @@ export function install(rt) {
       journaled.set(`${sessionId}\ngroup`, true)
       book.setKind(sessionId, 'group')
     }
+    const group = liveGroupOwners(listed, book.sessionGroups()).get(sessionId)
+    const previousGroup = book.sessionGroups().get(sessionId)
+    if (group !== undefined && (previousGroup?.id !== group.id || previousGroup?.name !== group.name)) book.setGroup(sessionId, group)
   }
   // Plain Session requests skip the meter, so every caller notes its Session
   // here. The journal needs the team state and the ledger; both load behind
@@ -556,15 +700,66 @@ export function install(rt) {
       try { journal(book, sessionId) } catch (error) { rt.warn('ds-bot: usage could not journal %s: %s', sessionId, error) }
     })()
   }
-  function record({ sessionId, kind, provider, model, usage }) {
+  async function record({ sessionId, kind, provider, model, usage }) {
     noteSession(sessionId)
-    const row = { key: `live:${randomUUID()}`, session: sessionId ?? '', time: Date.now(), provider: provider ?? '', model: model ?? '', kind, ...tokensOf(usage) }
-    if (ledger !== undefined) {
-      try { ledger.add(row) } catch (error) { rt.warn('ds-bot: usage could not record a call: %s', error) }
-      return
+    const time = Date.now()
+    const row = { key: `live:${randomUUID()}`, session: sessionId ?? '', time, provider: provider ?? '', model: model ?? '', kind, rateId: 0, ...tokensOf(usage) }
+    try {
+      await rt.load()
+      const book = ledger ?? await openLedger()
+      journal(book, row.session)
+      row.rateId = book.rateAt(row.provider, row.model, time)?.id ?? 0
+      book.add(row)
+    } catch (error) {
+      if (ledger !== undefined) {
+        try { ledger.add(row) } catch { /* the call remains visible as unpriced */ }
+      } else {
+        early.push(row)
+        void openLedger().catch(() => {})
+      }
+      rt.warn('ds-bot: usage could not record a call: %s', error)
     }
-    early.push(row)
-    void openLedger().catch(() => {})
+  }
+
+  function rateText(value, label) {
+    const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : ''
+    if (!/^(?:0|[1-9]\d{0,11})(?:\.\d{1,8})?$/.test(text) || !Number.isFinite(Number(text))) throw new Error(`Invalid ${label} rate`)
+    return text
+  }
+
+  function rateRoute(value, label, max) {
+    if (typeof value !== 'string') throw new Error(`Invalid ${label}`)
+    const text = value.trim()
+    if (text === '' || text.length > max || [...text].some(character => character.codePointAt(0) <= 0x1f || character.codePointAt(0) === 0x7f)) throw new Error(`Invalid ${label}`)
+    return text
+  }
+
+  async function setUsageRate(input = {}) {
+    const provider = rateRoute(input.provider, 'provider route', 128)
+    const model = rateRoute(input.model, 'model route', 256)
+    const book = ledger ?? await openLedger()
+    const current = book.rates().find(rate => rate.provider === provider && rate.model === model)
+    let rate
+    if (input.enabled === false) {
+      if (current === undefined) return book.rates()
+      rate = { ...current, enabled: false }
+    } else {
+      const currency = typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : ''
+      const currencies = Intl.supportedValuesOf?.('currency')
+      if (!/^[A-Z]{3}$/.test(currency) || (currencies && !currencies.includes(currency))) throw new Error('Currency must be a supported three-letter code')
+      rate = {
+        provider,
+        model,
+        currency,
+        input: rateText(input.input, 'input'),
+        cacheRead: rateText(input.cacheRead, 'cache read'),
+        cacheWrite: rateText(input.cacheWrite, 'cache write'),
+        output: rateText(input.output, 'output'),
+        enabled: true,
+      }
+    }
+    book.setRate(rate, Date.now())
+    return book.rates()
   }
 
   // A request listener that rewrites a request starts it over, so the same usage chunk
@@ -588,10 +783,10 @@ export function install(rt) {
           yield chunk
         }
       } finally {
-        if (usage !== undefined) record({ sessionId: tag?.sessionId ?? options.sessionId, kind: tag?.kind ?? options.purpose ?? 'other', provider: options.provider, model: options.model, usage })
+        if (usage !== undefined) await record({ sessionId: tag?.sessionId ?? options.sessionId, kind: tag?.kind ?? options.purpose ?? 'other', provider: options.provider, model: options.model, usage })
       }
     })()
   })
 
-  Object.assign(rt, { usageView, tagUsage, carryUsageTag, ownRequest })
+  Object.assign(rt, { usageView, setUsageRate, tagUsage, carryUsageTag, ownRequest })
 }

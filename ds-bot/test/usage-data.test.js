@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { RANGES, bucketsOf, compact, percent, spanOf, spanRange, summarize } from '../src/client/usage-data.js'
+import { RANGES, bucketsOf, compact, percent, spanOf, spanRange, summarize, summarizeCosts } from '../src/client/usage-data.js'
 
 const range = id => RANGES.find(item => item.id === id)
 // [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls]
@@ -121,4 +121,48 @@ test('counts read short and shares round', () => {
   assert.equal(percent(0, 300), '0')
   assert.equal(percent(1, 3), '33')
   assert.equal(percent(5, 0), '0')
+})
+
+test('cost summaries separate exact routes, currencies, Agent sessions, and group attribution', () => {
+  const view = {
+    now: '2026-10-09 22',
+    owners: [
+      { key: 'bot:alpha', kind: 'bot', name: 'Alpha' },
+      { key: 'agent:beta', kind: 'agent', name: 'Beta' },
+      { key: 'room:group-a', kind: 'room', name: 'Group A' },
+    ],
+    models: [
+      { key: 'vendor-one/deepseek-v3', provider: 'vendor-one', model: 'deepseek-v3', name: 'deepseek-v3' },
+      { key: 'vendor-two/deepseek-v3', provider: 'vendor-two', model: 'deepseek-v3', name: 'deepseek-v3' },
+    ],
+    groups: [{ id: 'group-a', name: 'Group A' }, { id: 'group-b', name: 'Group B' }],
+    kinds: ['chat', 'group'],
+    costRows: [
+      { hour: '2026-10-09 10', owner: 0, group: null, model: 0, kind: 0, input: 100, cacheRead: 10, cacheWrite: 5, output: 20, calls: 1, status: 'estimated', currency: 'USD', amount: 0.5, rateId: 1 },
+      { hour: '2026-10-09 11', owner: 0, group: 0, model: 1, kind: 1, input: 200, cacheRead: 0, cacheWrite: 15, output: 30, calls: 1, status: 'estimated', currency: 'EUR', amount: 0.25, rateId: 2 },
+      { hour: '2026-10-09 12', owner: 0, group: 1, model: 0, kind: 1, input: 9, cacheRead: 1, cacheWrite: 1, output: 1, calls: 1, status: 'estimated', currency: 'JPY', amount: 0, rateId: 3 },
+      { hour: '2026-10-09 13', owner: 1, group: null, model: 1, kind: 0, input: 2, cacheRead: 3, cacheWrite: 4, output: 5, calls: 1, status: 'unpriced', currency: null, amount: null, rateId: 0 },
+      { hour: '2026-10-09 14', owner: 1, group: 0, model: 0, kind: 1, input: 6, cacheRead: 7, cacheWrite: 8, output: 9, calls: 1, status: 'unpriced', currency: null, amount: null, rateId: 0 },
+      { hour: '2026-10-09 15', owner: 2, group: 0, model: 0, kind: 1, input: 999, cacheRead: 999, cacheWrite: 999, output: 999, calls: 1, status: 'unpriced', currency: null, amount: null, rateId: 0 },
+    ],
+  }
+  const agents = summarizeCosts(view, range('7d'), 'agent')
+  const alpha = agents.find(entity => entity.key === 'bot:alpha')
+  const beta = agents.find(entity => entity.key === 'agent:beta')
+  assert.deepEqual([alpha.calls, alpha.total, alpha.input, alpha.cacheRead, alpha.cacheWrite, alpha.output], [3, 392, 309, 11, 21, 51])
+  assert.deepEqual([...alpha.estimatedByCurrency], [['USD', 0.5], ['EUR', 0.25], ['JPY', 0]])
+  assert.equal(alpha.unpricedCalls, 0)
+  assert.equal(alpha.routes.length, 3)
+  assert.equal(new Set(alpha.routes.map(route => route.provider)).size, 2)
+  assert.equal(beta.unpricedCalls, 2)
+  assert.equal(beta.unpricedTokens, 44)
+
+  const groups = summarizeCosts(view, range('7d'), 'group')
+  const groupA = groups.find(entity => entity.key === 'group-a')
+  const groupB = groups.find(entity => entity.key === 'group-b')
+  assert.deepEqual([groupA.calls, groupA.total, groupA.estimatedCalls, groupA.unpricedCalls], [2, 275, 1, 1])
+  assert.deepEqual([groupB.calls, groupB.total, groupB.estimatedCalls, groupB.estimatedTokens, groupB.unpricedCalls], [1, 12, 1, 12, 0])
+  assert.equal(groupA.routes.length, 2)
+  assert.equal(groups.some(entity => entity.key === 'room:group-a'), false)
+  assert.equal(groups.some(entity => entity.key === 'bot:alpha'), false)
 })

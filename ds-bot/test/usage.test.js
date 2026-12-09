@@ -10,7 +10,7 @@ import { fakeContext } from './fake-ctx.js'
 const header = (provider, model) => ({ type: 'request/header', data: { header: { config: { provider, model } }, reason: 'change' } })
 const message = (turn, step, usage, time = 0) => ({ type: 'assistant/message', time, data: { turn, step, message: { role: 'assistant', content: [] }, stream: [], usage } })
 const streamed = (type, turn, step, usage, time = 0) => ({ type, time, data: { turn, step, stream: [{ type: 'chunk', chunk: { type: 'usage', usage } }] } })
-const usage = (inputTokens, outputTokens, cacheReadTokens = 0) => ({ inputTokens, outputTokens, cacheReadTokens })
+const usage = (inputTokens, outputTokens, cacheReadTokens = 0, cacheWriteTokens = 0) => ({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens })
 const tokens = row => [row.model, row.input, row.cacheRead, row.output]
 
 test('each billed attempt is one row, on the model its request named', () => {
@@ -230,4 +230,95 @@ test('a subagent Session is read through its parent, even a parent that is gone;
   await call('usage', { timeZone: 'Asia/Shanghai' })
   assert.equal(pages.filter(sessionId => sessionId === 's-orphan').length, 1)
   assert.deepEqual(unread(), ['s-broken'])
+})
+
+test('the usage route snapshots exact provider and model rates without inventing historical costs', async (t) => {
+  const logsExtra = { 's-g1': [
+    header('vendor-one', 'shared-model'), message(1, 0, usage(10, 5, 2, 3), Date.now() + 100),
+    header('vendor-two', 'shared-model'), message(2, 0, usage(10, 5, 2, 3), Date.now() + 200),
+    header('vendor-zero', 'shared-model'), message(3, 0, usage(1, 1, 1, 1), Date.now() + 300),
+    header('vendor-missing', 'shared-model'), message(4, 0, usage(4, 3, 2, 1), Date.now() + 400),
+  ] }
+  const first = start(undefined, { logsExtra })
+  t.after(() => rmSync(first.home, { recursive: true, force: true, maxRetries: 5 }))
+  const rates = [
+    { provider: 'vendor-one', model: 'shared-model', currency: 'USD', input: '1', cacheRead: '2', cacheWrite: '3', output: '4' },
+    { provider: 'vendor-two', model: 'shared-model', currency: 'EUR', input: '10', cacheRead: '20', cacheWrite: '30', output: '40' },
+    { provider: 'vendor-zero', model: 'shared-model', currency: 'JPY', input: '0', cacheRead: '0', cacheWrite: '0', output: '0' },
+  ]
+  for (const rate of rates) assert.equal((await first.call('usage-rate-set', rate)).ok, true)
+  const view = (await first.call('usage', { timeZone: 'UTC' })).value
+  const find = provider => view.costRows.find(row => view.models[row.model].provider === provider && view.models[row.model].model === 'shared-model')
+  const usd = find('vendor-one')
+  const eur = find('vendor-two')
+  const zero = find('vendor-zero')
+  const unpriced = find('vendor-missing')
+  assert.equal(usd.status, 'estimated')
+  assert.equal(usd.currency, 'USD')
+  assert.equal(usd.rateId > 0, true)
+  assert.equal(usd.amount, 0.000043)
+  assert.deepEqual([usd.input, usd.cacheRead, usd.cacheWrite, usd.output], [10, 2, 3, 5])
+  assert.equal(eur.status, 'estimated')
+  assert.equal(eur.currency, 'EUR')
+  assert.equal(eur.amount, 0.00043)
+  assert.equal(zero.status, 'estimated')
+  assert.equal(zero.currency, 'JPY')
+  assert.equal(zero.amount, 0)
+  assert.equal(unpriced.status, 'unpriced')
+  assert.equal(unpriced.currency, null)
+  assert.equal(unpriced.amount, null)
+  assert.equal(unpriced.input + unpriced.cacheRead + unpriced.cacheWrite + unpriced.output, 10)
+  assert.equal(view.groups.some(group => group.id === 'r1'), true)
+  // Existing calls occurred before any configured rate; they remain visible without a zero-cost claim.
+  assert.equal(view.costRows.some(row => row.status === 'unpriced' && row.calls > 0), true)
+
+  await first.ctx.dispose()
+  const second = start(first.home, { logsExtra })
+  const restored = (await second.call('usage', { timeZone: 'UTC' })).value
+  const restoredUsd = restored.costRows.find(row => restored.models[row.model].provider === 'vendor-one' && restored.models[row.model].model === 'shared-model')
+  assert.deepEqual([restoredUsd.status, restoredUsd.currency, restoredUsd.amount, restoredUsd.rateId], [usd.status, usd.currency, usd.amount, usd.rateId])
+  await second.ctx.dispose()
+})
+
+test('invalid estimate rates are rejected by the write endpoint', async (t) => {
+  const { call, stop } = start()
+  t.after(stop)
+  for (const rate of [
+    { provider: 'p', model: 'm', currency: 'US', input: '0', cacheRead: '0', cacheWrite: '0', output: '0' },
+    { provider: 'p', model: 'm', currency: 'FOO', input: '0', cacheRead: '0', cacheWrite: '0', output: '0' },
+    { provider: 'p', model: 'm', currency: 'USD', input: '-1', cacheRead: '0', cacheWrite: '0', output: '0' },
+    { provider: 'p', model: 'm', currency: 'USD', input: '1.123456789', cacheRead: '0', cacheWrite: '0', output: '0' },
+  ]) assert.equal((await call('usage-rate-set', rate)).ok, false)
+})
+
+test('the v2 usage ledger migrates without dropping calls or their token buckets', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-v2-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1, mainBotIds: ['legacy-bot'], revision: 1,
+    bots: { 'legacy-bot': { id: 'legacy-bot', sessionId: 'legacy-session', name: 'Legacy', instructions: '', createdAt: 1 } },
+    rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, whaleStored: true,
+  }))
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  db.exec(`PRAGMA user_version = 2;
+    CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL);
+    CREATE INDEX calls_session ON calls (session);
+    CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL);
+    CREATE TABLE owners (session TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
+    CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);`)
+  db.prepare('INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run('legacy-call', 'legacy-session', Date.now(), 'old-vendor', 'old-model', 'turn', 1, 17, 11, 13, 19)
+  db.prepare('INSERT INTO owners VALUES (?, ?, ?)').run('legacy-session', 'legacy-bot', 'Legacy')
+  db.close()
+
+  const { call, ctx } = start(home)
+  const view = (await call('usage', { timeZone: 'UTC' })).value
+  const row = view.costRows.find(item => view.owners[item.owner].key === 'legacy-bot')
+  assert.deepEqual(row && [row.input, row.cacheRead, row.cacheWrite, row.output, row.status], [17, 11, 13, 19, 'unpriced'])
+  await ctx.dispose()
+  const migrated = new DatabaseSync(join(home, 'usage.sqlite'))
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 3)
+  assert.equal(migrated.prepare('SELECT COUNT(*) AS count FROM calls WHERE key = ?').get('legacy-call').count, 1)
+  assert.equal(migrated.prepare('SELECT rate_id AS rateId FROM calls WHERE key = ?').get('legacy-call').rateId, 0)
+  migrated.close()
 })

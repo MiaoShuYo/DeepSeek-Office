@@ -576,6 +576,7 @@ export function apply(ctx) {
     earlier: (sessionId, cursor) => call('earlier', { sessionId, cursor: cursor ?? null }),
     // Hours come back in this browser's time zone, so days start at local midnight.
     usage: () => call('usage', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    usageRateSet: rate => call('usage-rate-set', rate),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
     memoryView: (botId, flags = {}) => call('memory-view', { botId, ...flags }),
     memoryAsk: (botId, text) => call('memory-ask', { botId, text }),
