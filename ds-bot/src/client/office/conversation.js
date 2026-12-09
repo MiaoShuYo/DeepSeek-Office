@@ -1,6 +1,7 @@
 import { createContext, createElement as h, useContext, useEffect, useRef, useState } from 'react'
 import { novelScope, NovelConversation, NOVEL_CSS } from './novel.js'
 import { AnimePortrait } from './novel-portrait.js'
+import { hostText, t } from '../i18n.js'
 
 // The phone supplies a renderer for the chat body without teaching the office
 // chat panel about phone layout: a host with a body function provides this
@@ -28,9 +29,9 @@ export function useOfficeDialog(ref, active = true) {
 export function MeetingPrompt({ onClose, onStart, active = true }) {
   const ref = useRef(null)
   useOfficeDialog(ref, active)
-  return h('section', { ref, className: 'of-meeting-prompt', role: 'dialog', 'aria-modal': true, 'aria-label': 'Start a meeting?' },
-    h('h2', null, 'Start a meeting?'), h('p', null, 'Take the head seat and invite your team. Messages go to this group’s existing conversation.'),
-    h('footer', null, h('button', { type: 'button', className: 'of-button', onClick: onClose }, 'Not now'), h('button', { type: 'button', className: 'of-button of-primary', 'data-office-autofocus': true, onClick: onStart }, 'Start meeting')))
+  return h('section', { ref, className: 'of-meeting-prompt', role: 'dialog', 'aria-modal': true, 'aria-label': t('Start a meeting?') },
+    h('h2', null, t('Start a meeting?')), h('p', null, t('Take the head seat and invite your team. Messages go to this group’s existing conversation.')),
+    h('footer', null, h('button', { type: 'button', className: 'of-button', onClick: onClose }, t('Not now')), h('button', { type: 'button', className: 'of-button of-primary', 'data-office-autofocus': true, onClick: onStart }, t('Start meeting'))))
 }
 
 export function OfficeConversation({ renderFactorySlot }) {
@@ -57,8 +58,8 @@ export function OfficeGroupChat({ roomId, sessionId = roomId, actions, SessionPr
     } catch (error) { setState({ reference: null, error: error?.message ?? String(error) }) }
     return () => { stopped = true; reference?.release() }
   }, [sessionId, retry])
-  if (state.error) return h('div', { className: 'of-chat-loading', role: 'alert' }, state.error, h('button', { type: 'button', className: 'of-button', onClick: () => setRetry(n => n + 1) }, 'Retry'))
-  if (!state.reference) return h('div', { className: 'of-chat-loading', role: 'status' }, 'Opening the conversation…')
+  if (state.error) return h('div', { className: 'of-chat-loading', role: 'alert' }, hostText(state.error), h('button', { type: 'button', className: 'of-button', onClick: () => setRetry(n => n + 1) }, t('Retry')))
+  if (!state.reference) return h('div', { className: 'of-chat-loading', role: 'status' }, t('Opening the conversation…'))
   const content = h(ScopedConversation, { renderSlot })
   return h(novelScope().Provider, { value: novel ? { ...novel, binding: state.binding, actions, sessionId } : null },
     h(SessionProvider, { session: state.reference },
@@ -71,18 +72,18 @@ export function OfficeChatPanel({ board, floor, member, onClose, onBoard, onTask
   useOfficeDialog(ref, board && active)
   const sessionId = member && privateChat ? member.bot.sessionId ?? member.bot.id : floor.id
   return h('div', { className: board ? 'of-board-backdrop' : `of-meeting-chat-wrap${member ? ' of-talk-wrap' : ''}` },
-    h('section', { ref, className: `of-group-chat ${board ? 'of-group-board' : 'of-meeting-chat'}${member ? ' of-talk-chat' : ''}`, style: { '--bt-placeholder': JSON.stringify(`Message ${member && privateChat ? member.bot.name : floor.name}`) }, role: 'dialog', 'aria-modal': board || undefined, 'aria-label': member ? `Talk to ${member.bot.name}` : board ? 'Group display' : 'Meeting conversation' },
-      h('header', { className: 'of-chat-heading' }, h('div', null, h('strong', null, member ? member.bot.name : board ? 'Group display' : 'Team meeting'), h('span', null, member && privateChat ? 'Private conversation' : floor.name)),
-        h('div', null, member ? h('div', { className: 'of-vn-modes', role: 'group', 'aria-label': 'Conversation destination' },
-          h('button', { type: 'button', 'aria-pressed': privateChat, onClick: () => setPrivateChat(true) }, 'Private'),
-          h('button', { type: 'button', 'aria-pressed': !privateChat, onClick: () => setPrivateChat(false) }, `Group @${member.bot.name}`)) : null,
-          !member && !board ? h('button', { type: 'button', className: 'of-text-button', onClick: onBoard }, 'Open display') : null,
-          !member && !board && onTaskBoard ? h('button', { type: 'button', className: 'of-text-button', onClick: () => onTaskBoard(floor.id) }, 'Task board') : null,
-          h('button', { type: 'button', className: 'of-button', onClick: onClose }, member ? 'Leave conversation' : board ? 'Close display' : 'End meeting'))),
+    h('section', { ref, className: `of-group-chat ${board ? 'of-group-board' : 'of-meeting-chat'}${member ? ' of-talk-chat' : ''}`, style: { '--bt-placeholder': JSON.stringify(t('Message {name}', { name: member && privateChat ? member.bot.name : floor.name })) }, role: 'dialog', 'aria-modal': board || undefined, 'aria-label': member ? t('Talk to {name}', { name: member.bot.name }) : board ? t('Group display') : t('Meeting conversation') },
+      h('header', { className: 'of-chat-heading' }, h('div', null, h('strong', null, member ? member.bot.name : board ? t('Group display') : t('Team meeting')), h('span', null, member && privateChat ? t('Private conversation') : floor.name)),
+        h('div', null, member ? h('div', { className: 'of-vn-modes', role: 'group', 'aria-label': t('Conversation destination') },
+          h('button', { type: 'button', 'aria-pressed': privateChat, onClick: () => setPrivateChat(true) }, t('Private')),
+          h('button', { type: 'button', 'aria-pressed': !privateChat, onClick: () => setPrivateChat(false) }, t('Group @{name}', { name: member.bot.name }))) : null,
+          !member && !board ? h('button', { type: 'button', className: 'of-text-button', onClick: onBoard }, t('Open display')) : null,
+          !member && !board && onTaskBoard ? h('button', { type: 'button', className: 'of-text-button', onClick: () => onTaskBoard(floor.id) }, t('Task board')) : null,
+          h('button', { type: 'button', className: 'of-button', onClick: onClose }, member ? t('Leave conversation') : board ? t('Close display') : t('End meeting')))),
       h('div', { className: 'of-chat-content' },
         !member ? h('aside', { className: 'of-meeting-person', 'aria-hidden': true },
           h(AnimePortrait, { bot: floor.members[0]?.bot ?? { id: 'studio-visitor', name: 'You' }, members: floor.members }),
-          h('div', { className: 'of-meeting-name' }, h('strong', null, floor.name), h('span', null, `${floor.members.length} teammates`))) : null,
+          h('div', { className: 'of-meeting-name' }, h('strong', null, floor.name), h('span', null, t('{count} teammates', { count: floor.members.length })))) : null,
         h(OfficeGroupChat, { key: sessionId, roomId: floor.id, sessionId, ...props,
         novel: member ? { floor, member, privateChat, panel: ref } : null }))))
 }

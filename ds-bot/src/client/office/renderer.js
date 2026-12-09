@@ -22,6 +22,7 @@ import { loadOfficeTelevision } from './television-3d.js'
 import { inElevator } from '../../shared/office/elevator.js'
 import { meetingPlaces, meetingCaption } from '../../shared/office/meeting.js'
 import { createOfficeEncounter, conversationPlace } from '../../shared/office/interaction.js'
+import { t } from '../i18n.js'
 
 const EMOTES = {
   thinking: 'thinking', typing: 'typing', working: 'typing', reading: 'reading', waiting: 'waiting', speaking: 'speaking', away: 'away',
@@ -424,7 +425,7 @@ export async function createOfficeRenderer(element, { floor, lobby = false, redu
       }
       nearby = nearInteraction(this.position(this.player), targets, this.world)
       if (pending && !path.length) { const target = targets.find(t => t.id === pending); pending = null; if (target && nearInteraction(player, [target], this.world)) this.interact(target) }
-      const hint = meeting ? 'Meeting in progress · End meeting to stand up' : encounter.mode === 'escort' ? 'Walking to the desk · Click or move to stop following' : encounter.held ? 'Face-to-face conversation · Move freely to leave' : 'Click to walk · WASD / arrows · Shift to run'
+      const hint = meeting ? t('Meeting in progress · End meeting to stand up') : encounter.mode === 'escort' ? t('Walking to the desk · Click or move to stop following') : encounter.held ? t('Face-to-face conversation · Move freely to leave') : t('Click to walk · WASD / arrows · Shift to run')
       if (hint !== this.lastHint) { this.lastHint = hint; onHint?.(hint) }
       if (!quiet && nearby && time > (this.nextSparkle ?? 0)) { this.nextSparkle = time + 1100; this.sparkle(nearby) }
       if (!quiet && player.body.speed > 2 && time > this.lastPuff + 190) { this.lastPuff = time; this.puff(player.x, player.y - 1) }

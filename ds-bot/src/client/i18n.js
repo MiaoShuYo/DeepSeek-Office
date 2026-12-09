@@ -19,6 +19,12 @@ const ZH = {
   'Related session': '关联会话',
   None: '无',
   Stage: '阶段',
+  'Input list': '输入清单',
+  Analysis: '分析',
+  Backlog: '待开发',
+  'In progress': '开发中',
+  Testing: '测试',
+  'Ready to release': '待发布',
   'Save task': '保存任务',
   'Session linked': '打开关联会话',
   'Move to': '移动到',
@@ -34,6 +40,40 @@ const ZH = {
   'The scene could not start': '场景未能启动',
   'You can still use the member list and chat. Try a browser with WebGL enabled.': '你仍可使用成员列表和聊天。请尝试开启浏览器的 WebGL。',
   'Office members': '办公室成员',
+  'Your local time shapes the office light': '办公室灯光随当地时间变化',
+  'Start a meeting?': '开始会议？',
+  'Take the head seat and invite your team. Messages go to this group’s existing conversation.': '坐到主位并邀请团队加入。消息会发送到这个群聊已有的对话中。',
+  'Not now': '暂不',
+  'Start meeting': '开始会议',
+  Retry: '重试',
+  'Opening the conversation…': '正在打开对话…',
+  'Talk to {name}': '与 {name} 对话',
+  'Group display': '群聊展示',
+  'Meeting conversation': '会议对话',
+  'Team meeting': '团队会议',
+  'Private conversation': '私聊',
+  'Conversation destination': '对话对象',
+  'Group @{name}': '群聊 @ {name}',
+  'Open display': '打开展示',
+  'Leave conversation': '离开对话',
+  'Close display': '关闭展示',
+  'End meeting': '结束会议',
+  '{count} teammates': '{count} 位团队成员',
+  'Floor map': '楼层地图',
+  'Interactive floor map. Click or drag to inspect. Arrow keys pan; Home follows your character.': '交互式楼层地图。点击或拖动以查看；方向键可平移，按 Home 跟随角色。',
+  'Drawing the map…': '正在绘制地图…',
+  'Rooms on this floor': '本层房间',
+  'Opening the floor…': '正在加载楼层…',
+  'Room {number}': '房间 {number}',
+  Lift: '电梯',
+  Corridor: '走廊',
+  Teammate: '团队成员',
+  Team: '团队',
+  'Arrow: you · Green: teammate · Amber: waiting · Outline: camera': '箭头：你 · 绿色：队友 · 琥珀色：等待中 · 描边：视野',
+  'Meeting in progress · End meeting to stand up': '会议进行中 · 结束会议即可起身',
+  'Walking to the desk · Click or move to stop following': '正在前往工位 · 点击或移动即可停止跟随',
+  'Face-to-face conversation · Move freely to leave': '面对面交谈 · 自由移动即可离开',
+  'Click to walk · WASD / arrows · Shift to run': '点击行走 · WASD / 方向键 · Shift 奔跑',
   'Designing appearance…': '正在设计形象…',
   'Your coworker': '你的同事',
   'Current tool': '当前工具',
@@ -547,7 +587,7 @@ const ZH = {
   'A Bot': '一个 Bot',
   '{name} is waiting for your approval': '{name} 等你批准',
   '{first} and {second} are waiting for your approval': '{first}、{second} 等你批准',
-  '{first}, {second} and {count} more are waiting for your approval': '{first}、{second} 等 {total} 个等你批准',
+  '{first}, {second} and {count} more are waiting for your approval': '{first}、{second} 等 {count} 个等你批准',
   'Waiting for your approval': '等你批准',
   'in its own chat': '在自己的对话里',
   Reject: '拒绝',
@@ -1069,9 +1109,10 @@ export function hostText(message) {
   return message
 }
 
-// The plugin's interface is English even when the surrounding Harness is localized.
+// The Host locale service is the single source of truth for plugin interface copy.
 export function language() {
-  return 'en'
+  const active = service?.getLocale?.()?.active
+  return typeof active === 'string' && active ? active : 'en'
 }
 
 export const dateLocale = () => (language().startsWith('zh') ? 'zh-CN' : 'en-US')

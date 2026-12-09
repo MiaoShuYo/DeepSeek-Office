@@ -42,7 +42,7 @@ import { createMeetingSpeech } from '../shared/office/meeting.js'
 import { watchOfficeSession } from './office/feed.js'
 import { OFFICE_CSS } from './office/styles.js'
 
-export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'slots', 'theme', 'layout']
+export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'slots', 'theme', 'layout', 'locale']
 
 export function apply(ctx) {
   ctx.effect(() => installLocale(ctx.get('locale')), 'ds-bot: interface copy')

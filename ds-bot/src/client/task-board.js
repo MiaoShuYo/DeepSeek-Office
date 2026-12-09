@@ -95,7 +95,7 @@ export function TaskBoard({ roster, sessions, onClose, onOpenSession, roomId }) 
         value: stage,
         'aria-label': t('Move {title} to', { title: card.title }),
         onChange: event => move(card.id, event.target.value),
-      }, TASK_STAGES.map(target => h('option', { key: target }, target)))))))
+      }, TASK_STAGES.map(target => h('option', { key: target }, t(target))))))))
     return h('section', {
       key: stage,
       className: 'bt-task-column',
@@ -106,7 +106,7 @@ export function TaskBoard({ roster, sessions, onClose, onOpenSession, roomId }) 
         const id = event.dataTransfer.getData('text/plain')
         if (id) move(id, stage)
       },
-    }, h('h2', null, stage, h('span', null, stageCards.length)), ...taskCards)
+    }, h('h2', null, t(stage), h('span', null, stageCards.length)), ...taskCards)
   })
   const board = h('section', { className: 'bt-task-board', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('Task board') },
     h('header', { className: 'bt-task-head' },
