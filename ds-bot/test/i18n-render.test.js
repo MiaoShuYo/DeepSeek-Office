@@ -156,6 +156,8 @@ test('renders translated task board and usage empty state, then follows an Engli
     const dialog = body.querySelector('[role="dialog"][aria-label]')
     assert.equal(dialog.getAttribute('aria-label'), t('Task board'))
     assert.ok(body.textContent.includes(t('Input list')))
+    assert.equal(body.querySelectorAll('.bt-task-column').length, 7)
+    assert.equal(body.querySelector('[data-stage="Awaiting acceptance"]'), null, 'the personal board keeps its original columns')
     assert.ok(body.textContent.includes('Build API'))
     assert.equal(body.querySelector('select[aria-label]')?.getAttribute('aria-label'), t('Move {title} to', { title: 'Build API' }))
 
@@ -325,6 +327,101 @@ test('the shared group board refreshes Agent changes while idle and pauses polli
     body = render(TaskBoard, props, 'automatic-group-board', dom)
     assert.equal(body.querySelector('.bt-task-editor input').value, 'Unfinished human draft')
     assert.ok(requests.every(request => request.payload.roomId === 'synthetic-room-a'))
+  } finally {
+    for (const timer of timers) globalThis.clearInterval(timer)
+    globalThis.__dshI18nEffectsEnabled = false
+    globalThis.fetch = originalFetch
+    globalThis.setInterval = originalSetInterval
+    globalThis.clearInterval = originalClearInterval
+    off()
+    delete globalThis.window
+    delete globalThis.document
+    delete globalThis.localStorage
+  }
+})
+
+test('group review UI renders safe evidence, pauses polling, and sends return, retry and approval actions', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' })
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.localStorage = dom.window.localStorage
+  const locale = fakeLocale()
+  const off = installLocale(locale)
+  const originalFetch = globalThis.fetch
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  const timers = []
+  const requests = []
+  const note = 'Add a regression test for invalid input.'
+  let serverCard = {
+    id: 'review-task', title: 'Build a safe feature', description: '', owner: 'Chief', labels: [], due: '', stage: 'Awaiting acceptance',
+    automation: { workStatus: 'needs-acceptance', evidence: 'The feature is implemented.', delivery: {
+      version: 4, files: ['src/feature.js'], tests: ['targeted test passed'], artifacts: ['https://example.test/build.zip', 'javascript:alert(1)'],
+    } },
+  }
+  globalThis.__dshI18nEffectsEnabled = true
+  globalThis.setInterval = (callback, delay) => { const timer = { callback, delay, cleared: false }; timers.push(timer); return timer }
+  globalThis.clearInterval = timer => { if (timer) timer.cleared = true }
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body)
+    requests.push(request)
+    if (request.endpoint === 'task-board-review' && request.payload.review.decision === 'return') {
+      serverCard = { ...serverCard, stage: 'In progress', automation: { ...serverCard.automation, workStatus: 'returned', review: { decision: 'return', note, dispatchStatus: 'failed', dispatchError: 'Agent is unavailable.' } } }
+    } else if (request.endpoint === 'task-board-review' && request.payload.review.decision === 'approve') {
+      serverCard = { ...serverCard, stage: 'Done', automation: { ...serverCard.automation, workStatus: 'done', review: { decision: 'approve', dispatchStatus: 'not-required' } } }
+    } else if (request.endpoint === 'task-board-review-retry') {
+      serverCard = { ...serverCard, automation: { ...serverCard.automation, review: { ...serverCard.automation.review, dispatchStatus: 'queued', dispatchError: undefined } } }
+    }
+    const value = request.endpoint === 'task-board-list' ? [structuredClone(serverCard)] : structuredClone(serverCard)
+    return { ok: true, json: async () => ({ ok: true, value }) }
+  }
+  try {
+    const props = { roomId: 'synthetic-room-review', roster: { bots: [], rooms: [{ id: 'synthetic-room-review', name: 'Mock team' }] }, sessions: [], onClose() {}, onOpenSession() {} }
+    let body = render(TaskBoard, props, 'review-board', dom)
+    await new Promise(resolve => setImmediate(resolve))
+    body = render(TaskBoard, props, 'review-board', dom)
+    assert.equal(body.querySelectorAll('.bt-task-column').length, 8)
+    assert.ok(body.textContent.includes(t('Awaiting acceptance')))
+    assert.ok(body.textContent.includes('src/feature.js'))
+    assert.ok(body.textContent.includes('targeted test passed'))
+    assert.equal(body.querySelectorAll('a[href^="https:"]').length, 1)
+    assert.equal(body.querySelector('a[href^="https:"]').getAttribute('rel'), 'noopener noreferrer')
+    assert.equal(body.querySelector('a[href^="javascript:"]'), null)
+    assert.ok(body.textContent.includes('javascript:alert(1)'), 'unsafe artifact values remain inert text')
+    assert.equal(timers.length, 1)
+
+    const returnButton = [...body.querySelectorAll('button')].find(button => button.textContent === t('Return for changes'))
+    returnButton.__handlers.onClick()
+    body = render(TaskBoard, props, 'review-board', dom)
+    assert.equal(timers[0].cleared, true, 'polling pauses while the reviewer writes feedback')
+    const textarea = body.querySelector('textarea[name="note"]')
+    assert.equal(textarea.minLength, 8)
+    textarea.value = note
+    body.querySelector('.bt-task-editor').__handlers.onSubmit({ preventDefault() {}, currentTarget: body.querySelector('.bt-task-editor') })
+    await new Promise(resolve => setImmediate(resolve))
+    body = render(TaskBoard, props, 'review-board', dom)
+    const returnRequest = requests.find(request => request.endpoint === 'task-board-review')
+    assert.equal(returnRequest.payload.roomId, 'synthetic-room-review')
+    assert.deepEqual(returnRequest.payload.review, { id: 'review-task', version: 4, decision: 'return', note })
+    assert.ok(body.textContent.includes(t('Handoff failed')))
+    assert.ok(body.textContent.includes('Agent is unavailable.'))
+    assert.ok([...body.querySelectorAll('button')].some(button => button.textContent === t('Retry Agent handoff')))
+
+    const retryButton = [...body.querySelectorAll('button')].find(button => button.textContent === t('Retry Agent handoff'))
+    retryButton.__handlers.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    body = render(TaskBoard, props, 'review-board', dom)
+    assert.ok(requests.some(request => request.endpoint === 'task-board-review-retry' && request.payload.review.id === 'review-task'))
+
+    serverCard = { ...serverCard, stage: 'Awaiting acceptance', automation: { workStatus: 'needs-acceptance', delivery: { version: 5, files: ['src/feature.js'], tests: ['test passed'], artifacts: [] } } }
+    await timers.at(-1).callback()
+    body = render(TaskBoard, props, 'review-board', dom)
+    const approveButton = [...body.querySelectorAll('button')].find(button => button.textContent === t('Approve'))
+    approveButton.__handlers.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+    body = render(TaskBoard, props, 'review-board', dom)
+    assert.ok(requests.some(request => request.endpoint === 'task-board-review' && request.payload.review.version === 5 && request.payload.review.decision === 'approve'))
+    assert.ok(body.textContent.includes(t('Human approved')))
   } finally {
     for (const timer of timers) globalThis.clearInterval(timer)
     globalThis.__dshI18nEffectsEnabled = false

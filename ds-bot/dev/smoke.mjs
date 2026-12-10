@@ -225,15 +225,38 @@ await step('group greetings do not create automatic tasks', async () => {
   return api('task-board-list', { roomId: taskBoardRoom.id })
 }, cards => expect(cards.length === 0, `greeting created ${cards.length} task cards`))
 
-await step('ordinary group work creates one task and shares real progress', async () => {
+await step('ordinary group work submits evidence for human review', async () => {
   await send(taskBoardRoom.id, 'Please inspect the README setup instructions and list the commands mentioned.')
   await settle()
   return api('task-board-list', { roomId: taskBoardRoom.id })
 }, cards => expect(cards.length === 1
   && cards[0].title === 'Review README setup instructions'
-  && cards[0].stage === 'Done'
-  && cards[0].automation?.workStatus === 'done'
-  && cards[0].automation?.lastSuccess?.tool === 'read', `unexpected shared group task state: ${JSON.stringify(cards)}`))
+  && cards[0].stage === 'Awaiting acceptance'
+  && cards[0].automation?.workStatus === 'needs-acceptance'
+  && cards[0].automation?.delivery?.version === 1
+  && cards[0].automation?.lastSuccess?.tool === 'read', 'unexpected group review state (' + cards.length + ' cards)'))
+
+const reviewCard = (await api('task-board-list', { roomId: taskBoardRoom.id }))[0]
+await step('human returns delivery to the original Agent', async () => {
+  await api('task-board-review', { roomId: taskBoardRoom.id, review: {
+    id: reviewCard.id, version: 1, decision: 'return', note: 'Add a brief check that the setup commands are listed.'
+  } })
+  await settle()
+  return api('task-board-list', { roomId: taskBoardRoom.id })
+}, cards => expect(cards.length === 1
+  && cards[0].id === reviewCard.id
+  && cards[0].stage === 'Awaiting acceptance'
+  && cards[0].automation?.delivery?.version === 2
+  && cards[0].automation?.reviewHistory?.[0]?.decision === 'return'
+  && cards[0].automation?.reviewHistory?.[0]?.note === 'Add a brief check that the setup commands are listed.', 'returned work did not resubmit the same card (' + cards.length + ' cards)'))
+
+await step('human approves only the current delivery version', async () => {
+  const current = (await api('task-board-list', { roomId: taskBoardRoom.id }))[0]
+  return api('task-board-review', { roomId: taskBoardRoom.id, review: { id: current.id, version: 2, decision: 'approve' } })
+}, card => expect(card.id === reviewCard.id
+  && card.stage === 'Done'
+  && card.automation?.workStatus === 'done'
+  && card.automation?.review?.decision === 'approve', 'current delivery was not approved'))
 
 await step('admin calls everyone', () => send(roomNamed('研发群').id, '讨论'), () => {
   const log = roomNamed('研发群').log ?? []
@@ -344,7 +367,8 @@ await step('duplicate Coder', () => api('duplicate-bot', { id: botNamed('Coder')
 
 await step('set prefs', () => api('set-prefs', { theme: 'dark', accent: '#336699' }), () => expect(state().prefs.theme === 'dark' && state().prefs.accent === '#336699', 'prefs not saved'))
 
-await step('delete the group', () => api('delete-room', { id: roomNamed('研发群').id }), () => expect(Object.keys(state().rooms).length === 0, 'group still there'))
+const groupToDelete = roomNamed('研发群')
+await step('delete the group', () => api('delete-room', { id: groupToDelete.id }), () => expect(!state().rooms[groupToDelete.id], 'group still there'))
 
 await step('delete the copy', async () => {
   const copy = Object.values(state().bots).find(bot => bot.name !== 'Coder' && bot.name.startsWith('Coder'))

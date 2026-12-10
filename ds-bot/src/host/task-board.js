@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { TEAM_TOOLS } from './constants.js'
 
-export const TASK_STAGES = ['Input list', 'Analysis', 'Backlog', 'In progress', 'Testing', 'Ready to release', 'Done']
-export const TASK_WORK_STATUSES = ['claimed', 'in_progress', 'blocked', 'failed', 'needs-acceptance', 'done']
+export const TASK_STAGES = ['Input list', 'Analysis', 'Backlog', 'In progress', 'Testing', 'Awaiting acceptance', 'Ready to release', 'Done']
+export const TASK_WORK_STATUSES = ['claimed', 'in_progress', 'blocked', 'failed', 'needs-acceptance', 'returned', 'done']
 const STAGES = new Set(TASK_STAGES)
-const AGENT_STATUSES = new Set(['blocked', 'failed', 'needs-acceptance', 'done'])
-const PROOF_STATUSES = new Set(['failed', 'needs-acceptance', 'done'])
-const TERMINAL_STATUSES = new Set(['blocked', 'failed', 'needs-acceptance', 'done'])
+const AGENT_STATUSES = new Set(['blocked', 'failed', 'needs-acceptance'])
+const PROOF_STATUSES = new Set(['failed', 'needs-acceptance'])
+const TERMINAL_STATUSES = new Set(['blocked', 'failed', 'needs-acceptance', 'returned', 'done'])
 const TRACKED_TOOLS = new Set(TEAM_TOOLS)
+const REVIEW_FIELDS = new Set(['id', 'version', 'decision', 'note'])
 const labelsOf = labels => {
   if (labels === undefined) return undefined
   if (Array.isArray(labels)) return labels.map(String).map(s => s.trim()).filter(Boolean)
@@ -17,12 +18,60 @@ const labelsOf = labels => {
 const canonical = value => String(value).normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ')
 const now = () => new Date().toISOString()
 const liveKey = (sessionId, callId) => sessionId + '\u0000' + callId
+const stripControls = (value, preserved = []) => Array.from(String(value ?? ''), character => {
+  const code = character.codePointAt(0)
+  return (code <= 0x1f && !preserved.includes(code)) || code === 0x7f ? ' ' : character
+}).join('')
+const textArray = (value, name, maxItems, maxLength) => {
+  if (!Array.isArray(value) || value.length > maxItems) throw new Error(name + ' must be a list of at most ' + maxItems + ' items')
+  return value.map(item => {
+    if (typeof item !== 'string') throw new Error(name + ' items must be text')
+    const text = stripControls(item).trim()
+    if (text.length > maxLength) throw new Error(name + ' items must be at most ' + maxLength + ' characters')
+    return text
+  }).filter(Boolean)
+}
+const deliveryOf = input => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Structured delivery evidence is required')
+  if (Object.keys(input).some(key => !['files', 'tests', 'artifacts'].includes(key))) throw new Error('Delivery evidence contains unsupported fields')
+  const files = textArray(input.files, 'Changed files', 30, 500)
+  const tests = textArray(input.tests, 'Test results', 30, 1000)
+  const artifacts = textArray(input.artifacts ?? [], 'Artifact links', 10, 2048).map(value => {
+    let url
+    try { url = new URL(value) } catch { throw new Error('Artifact links must be valid HTTPS URLs') }
+    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Artifact links must be HTTPS URLs without credentials')
+    return url.href
+  })
+  if (files.length === 0) throw new Error('List at least one changed file or state that no files changed')
+  if (tests.length === 0) throw new Error('List at least one test result')
+  return { files, tests, artifacts }
+}
+const reviewInput = input => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Review details are required')
+  if (Object.keys(input).some(key => !REVIEW_FIELDS.has(key))) throw new Error('Review details may not include an unverified reviewer')
+  if (typeof input.id !== 'string' || !input.id) throw new Error('A task id is required')
+  if (!Number.isSafeInteger(input.version) || input.version < 1) throw new Error('A current delivery version is required')
+  if (!['approve', 'return'].includes(input.decision)) throw new Error('Review decision must be approve or return')
+  const note = typeof input.note === 'string' ? stripControls(input.note, [9, 10, 13]).trim() : ''
+  if (input.decision === 'return' && (note.length < 8 || note.length > 1000)) throw new Error('Return feedback must be 8 to 1000 characters')
+  if (input.decision === 'approve' && input.note !== undefined) throw new Error('Approval does not accept a return note')
+  return { id: input.id, version: input.version, decision: input.decision, note }
+}
+const retryInput = input => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Retry details are required')
+  if (Object.keys(input).some(key => !['id', 'version'].includes(key))) throw new Error('Retry details may not include an unverified reviewer')
+  if (typeof input.id !== 'string' || !input.id) throw new Error('A task id is required')
+  if (!Number.isSafeInteger(input.version) || input.version < 1) throw new Error('A current delivery version is required')
+  return { id: input.id, version: input.version }
+}
+const safeError = error => stripControls(error?.message ?? error).slice(0, 500)
 
 export function installTaskBoard(rt) {
   if (rt.taskBoard) return rt.taskBoard
   rt.state.taskBoards ??= {}
   const active = new Map()
   const calls = new Map()
+  const trustedOperatorId = rt.ctx?.connection?.operator?.id
   const currentRound = (roomId, botId) => [...(rt.roomProgress?.values?.() ?? [])]
     .find(round => round.roomId === roomId && round.speaking === botId)
   const roomFor = exec => {
@@ -50,11 +99,13 @@ export function installTaskBoard(rt) {
     if (!room) throw new Error('Unknown group')
     return room
   }
-  const createRoom = async (room, input = {}) => {
+  const createRoom = async (room, input = {}, { agent = false } = {}) => {
     writeCheck()
     if (typeof input.title !== 'string' || !input.title.trim()) throw new Error('Task title is required')
     const stage = input.stage ?? TASK_STAGES[0]
     if (!STAGES.has(stage)) throw new Error('Unknown task stage')
+    if (agent && stage === 'Done') throw new Error('Only the authenticated human reviewer can approve a group task')
+    if (stage === 'Awaiting acceptance') throw new Error('Only a structured Agent delivery can enter Awaiting acceptance')
     const labels = labelsOf(input.labels) ?? []
     const sessionId = String(input.sessionId ?? '')
     if (sessionId && sessionId !== room.id && !Object.values(room.sessions ?? {}).includes(sessionId)) throw new Error('Related session is not in this group')
@@ -68,11 +119,22 @@ export function installTaskBoard(rt) {
     await rt.save()
     return structuredClone(card)
   }
-  const updateRoom = async (room, input = {}, { agent = false } = {}) => {
+  const updateRoom = async (room, input = {}, { agent = false, owner, sessionId } = {}) => {
     writeCheck()
     const card = cardsFor(room).find(item => item.id === input.id)
     if (!card) throw new Error('Task not found in this group')
     if (input.stage !== undefined && !STAGES.has(input.stage)) throw new Error('Unknown task stage')
+    if (agent && input.workStatus === 'done') throw new Error('Only the authenticated human reviewer can approve a group task')
+    if (agent && card.automation?.workStatus === 'needs-acceptance') throw new Error('This delivery is awaiting human review')
+    if (agent && card.automation?.workStatus === 'done') throw new Error('A reviewed task is read-only to Agents')
+    if (!agent && input.stage === 'Done' && card.automation && card.automation.workStatus !== 'done') {
+      throw new Error('Only the authenticated human reviewer can approve a group task')
+    }
+    if (!agent && card.automation?.workStatus === 'needs-acceptance' && card.automation.delivery?.version) throw new Error('This delivery can only be changed by reviewing its current evidence')
+    if (!agent && input.stage === 'Awaiting acceptance') throw new Error('Only a structured Agent delivery can enter Awaiting acceptance')
+    if (agent && input.stage === 'Awaiting acceptance' && input.workStatus !== 'needs-acceptance') {
+      throw new Error('Only a structured delivery submission can enter Awaiting acceptance')
+    }
     const changes = {}
     for (const key of ['title', 'description', 'owner', 'due']) {
       if (input[key] !== undefined) changes[key] = String(input[key])
@@ -90,18 +152,35 @@ export function installTaskBoard(rt) {
       const status = input.workStatus
       const evidence = typeof input.evidence === 'string' ? input.evidence.trim().slice(0, 500) : ''
       const proofCallId = typeof input.proofCallId === 'string' ? input.proofCallId.trim().slice(0, 200) : ''
+      if (input.delivery !== undefined && status !== 'needs-acceptance') throw new Error('Delivery evidence can only be submitted for human acceptance')
       if (status !== undefined && !AGENT_STATUSES.has(status)) throw new Error('Unknown Agent task status')
       if ((input.evidence !== undefined || input.proofCallId !== undefined) && status === undefined) throw new Error('Evidence must be attached to a structured task status')
-      if (input.stage === 'Done' && status !== 'done') throw new Error('Agents need a verified done status to move a card to Done')
+      if (input.stage === 'Done') throw new Error('Only the authenticated human reviewer can approve a group task')
       if (status !== undefined) {
         if (!card.automation) throw new Error('Start this task with task_board_start before changing its Agent status')
         if (evidence.length < 8) throw new Error('Agent task status needs specific evidence')
         if (PROOF_STATUSES.has(status)) {
           const proof = status === 'failed' ? card.automation.lastFailure : card.automation.lastSuccess
           if (!proof || proof.callId !== proofCallId) throw new Error('Status ' + status + ' needs a matching real tool result call id')
+          if (!sessionId || proof.runId !== active.get(sessionId)?.runId || proof.runId !== card.automation.runId) {
+            throw new Error('Status ' + status + ' needs a matching work-tool result from this Agent run')
+          }
         }
-        if (status === 'done') changes.stage = 'Done'
-        changes.automation = { ...card.automation, workStatus: status, evidence, statusAt: now() }
+        const automation = { ...card.automation, workStatus: status, evidence, statusAt: now() }
+        if (status === 'needs-acceptance') {
+          const delivery = deliveryOf(input.delivery)
+          if (automation.review) automation.reviewHistory = [...(automation.reviewHistory ?? []), automation.review].slice(-10)
+          automation.review = null
+          automation.delivery = {
+            ...delivery,
+            version: (Number.isSafeInteger(automation.delivery?.version) ? automation.delivery.version : 0) + 1,
+            submittedAt: now(),
+            submittedByBotId: owner?.botId,
+            proofCallId,
+          }
+          changes.stage = 'Awaiting acceptance'
+        }
+        changes.automation = automation
       }
     }
     Object.assign(card, changes, { updatedAt: now() })
@@ -144,17 +223,25 @@ export function installTaskBoard(rt) {
       throw new Error('Finish or hand off the current card before starting another task in this Agent turn')
     }
     if (card) {
-      const automation = card.automation ?? { references: [], workStatus: 'claimed' }
+      const automation = card.automation ?? { references: [], workStatus: 'claimed', lastSuccess: null, lastFailure: null }
+      const legacyNeedsAcceptance = automation.workStatus === 'needs-acceptance' && !automation.delivery?.version
+      if (automation.workStatus === 'needs-acceptance' && !legacyNeedsAcceptance) throw new Error('This delivery is awaiting human review')
+      const previousRun = active.get(sessionId)
+      const sameRun = previousRun?.cardId === card.id && previousRun.seq === seq && previousRun.turn === turn
       const references = automation.references ?? []
       if (!references.some(item => item.seq === seq && item.taskKey === taskKey)) references.push(ref)
       automation.references = references.slice(-100)
       automation.startedBy = owner.botId
-      if (['blocked', 'failed', 'needs-acceptance'].includes(automation.workStatus)) {
+      if (legacyNeedsAcceptance || ['blocked', 'failed', 'returned'].includes(automation.workStatus)) {
+        if (legacyNeedsAcceptance && automation.evidence) automation.legacyEvidence = automation.evidence
         automation.workStatus = 'claimed'
         automation.evidence = ''
       }
       automation.statusAt = now()
+      automation.responsibleBotId = owner.botId
+      if (!automation.runId || !sameRun) automation.runId = randomUUID()
       card.automation = automation
+      card.owner = rt.botOf?.(owner.botId)?.name ?? card.owner
     } else {
       const timestamp = now()
       card = {
@@ -163,13 +250,13 @@ export function installTaskBoard(rt) {
         labels: labelsOf(input.labels) ?? [], due: '', stage: 'Analysis', sessionId: '',
         createdAt: timestamp, updatedAt: timestamp,
         automation: {
-          workStatus: 'claimed', startedBy: owner.botId, references: [ref],
-          evidence: '', lastSuccess: null, lastFailure: null, statusAt: timestamp,
+          workStatus: 'claimed', startedBy: owner.botId, responsibleBotId: owner.botId, references: [ref],
+          requiresReview: true, evidence: '', lastSuccess: null, lastFailure: null, statusAt: timestamp, runId: randomUUID(),
         },
       }
       cards.push(card)
     }
-    active.set(sessionId, { roomId: room.id, cardId: card.id, seq, turn })
+    active.set(sessionId, { roomId: room.id, cardId: card.id, seq, turn, runId: card.automation.runId })
     await rt.save()
     return structuredClone(card)
   }
@@ -184,7 +271,7 @@ export function installTaskBoard(rt) {
     const card = activeCard(sessionId)
     const task = active.get(sessionId)
     if (!card || !task || !['claimed', 'in_progress'].includes(card.automation.workStatus)) return
-    calls.set(liveKey(sessionId, callId), { cardId: card.id, roomId: task.roomId, tool: name })
+    calls.set(liveKey(sessionId, callId), { cardId: card.id, roomId: task.roomId, tool: name, runId: task.runId })
   }
   const noteToolResult = async (sessionId, callId, name, isError) => {
     const key = liveKey(sessionId, String(callId ?? ''))
@@ -192,8 +279,8 @@ export function installTaskBoard(rt) {
     calls.delete(key)
     if (!pending) return
     const card = cardsFor(browserRoom(pending.roomId)).find(item => item.id === pending.cardId)
-    if (!card?.automation || TERMINAL_STATUSES.has(card.automation.workStatus)) return
-    const proof = { callId: String(callId), tool: name || pending.tool, at: now() }
+    if (!card?.automation || TERMINAL_STATUSES.has(card.automation.workStatus) || pending.runId !== card.automation.runId) return
+    const proof = { callId: String(callId), tool: name || pending.tool, at: now(), runId: pending.runId }
     if (isError) {
       card.automation.lastFailure = proof
     } else {
@@ -226,14 +313,93 @@ export function installTaskBoard(rt) {
     return cardsFor(room).filter(card => card.stage !== 'Done' && card.automation?.workStatus !== 'done')
       .slice(-12).map(card => structuredClone(card))
   }
+  const requireOperator = () => {
+    if (typeof trustedOperatorId !== 'string' || !trustedOperatorId) throw new Error('Human review requires an authenticated DSH operator session')
+    return 'Authenticated DSH operator'
+  }
+  const reviewCard = async (room, input, { retry = false } = {}) => {
+    writeCheck()
+    const reviewer = requireOperator()
+    const request = retry ? retryInput(input) : reviewInput(input)
+    const card = cardsFor(room).find(item => item.id === request.id)
+    if (!card) throw new Error('Task not found in this group')
+    const automation = card.automation
+    const delivery = automation?.delivery
+    if (!retry) {
+      if (automation?.workStatus !== 'needs-acceptance' || card.stage !== 'Awaiting acceptance' || delivery?.version !== request.version) {
+        throw new Error('This delivery changed; refresh the board before reviewing')
+      }
+      const sessionId = room.sessions?.[delivery.submittedByBotId]
+      if (sessionId && rt.liveOf?.(sessionId)?.turn !== undefined) throw new Error('The Agent is still finishing this turn; try again when it stops')
+      if (request.decision === 'return') {
+        if (!delivery.submittedByBotId || !room.members.includes(delivery.submittedByBotId) || !rt.botOf?.(delivery.submittedByBotId)) {
+          throw new Error('The original Agent is no longer in this group; the task was not returned')
+        }
+        if (typeof rt.dispatchTaskReturn !== 'function') throw new Error('The group task handoff is unavailable; the task was not returned')
+      }
+      const at = now()
+      automation.review = {
+        version: request.version, decision: request.decision, note: request.note, at,
+        reviewer, dispatchStatus: request.decision === 'return' ? 'pending' : 'not-required',
+      }
+      if (request.decision === 'approve') {
+        automation.workStatus = 'done'
+        card.stage = 'Done'
+      } else {
+        automation.workStatus = 'returned'
+        automation.evidence = 'Returned for changes: ' + request.note
+        card.stage = 'In progress'
+      }
+      automation.statusAt = at
+      card.updatedAt = at
+      await rt.save()
+    } else {
+      if (automation?.workStatus !== 'returned' || automation.review?.decision !== 'return'
+        || automation.review.version !== request.version || automation.review.dispatchStatus !== 'failed') {
+        throw new Error('This return cannot be retried; refresh the board')
+      }
+      if (!delivery?.submittedByBotId || !room.members.includes(delivery.submittedByBotId) || !rt.botOf?.(delivery.submittedByBotId)) {
+        throw new Error('The original Agent is no longer in this group; retry was not sent')
+      }
+      automation.review.dispatchStatus = 'pending'
+      delete automation.review.dispatchError
+      automation.review.reviewer = reviewer
+      automation.statusAt = now()
+      card.updatedAt = now()
+      await rt.save()
+    }
+    if (request.decision === 'approve') return structuredClone(card)
+    if (automation.review.dispatchStatus === 'pending') {
+      try {
+        const result = await rt.dispatchTaskReturn({
+          roomId: room.id, botId: delivery.submittedByBotId, cardId: card.id,
+          version: request.version, title: card.title, note: request.note || automation.review.note,
+        })
+        automation.review.dispatchStatus = result?.status === 'unknown' ? 'unknown' : 'queued'
+        if (result?.error) automation.review.dispatchError = safeError(result.error)
+      } catch (error) {
+        automation.review.dispatchStatus = 'failed'
+        automation.review.dispatchError = safeError(error)
+      }
+      automation.statusAt = now()
+      card.updatedAt = now()
+      await rt.save()
+    }
+    return structuredClone(card)
+  }
   const service = {
     list: async exec => listRoom(roomFor(exec).room),
-    create: async (exec, input) => createRoom(roomFor(exec).room, input),
-    update: async (exec, input) => updateRoom(roomFor(exec).room, input, { agent: true }),
+    create: async (exec, input) => createRoom(roomFor(exec).room, input, { agent: true }),
+    update: async (exec, input) => {
+      const { room, owner, sessionId } = roomFor(exec)
+      return updateRoom(room, input, { agent: true, owner, sessionId })
+    },
     start: taskStart,
     listForBrowser: async roomId => listRoom(browserRoom(roomId)),
     createForBrowser: async (roomId, input) => createRoom(browserRoom(roomId), input),
     updateForBrowser: async (roomId, input) => updateRoom(browserRoom(roomId), input),
+    reviewForBrowser: async (roomId, input) => reviewCard(browserRoom(roomId), input),
+    retryReviewForBrowser: async (roomId, input) => reviewCard(browserRoom(roomId), input, { retry: true }),
     contextForRoom, noteToolCall, noteToolResult, turnEnd,
   }
   rt.taskBoard = service

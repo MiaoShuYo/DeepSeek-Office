@@ -27,6 +27,10 @@ import { GROUP_REF, output } from './tools.js'
 import { installTaskBoard } from './task-board.js'
 import { failureLine } from './turns.js'
 
+const stripControls = value => Array.from(String(value ?? ''), character => {
+  const code = character.codePointAt(0)
+  return code <= 0x1f || code === 0x7f ? ' ' : character
+}).join('')
 const ROOM_LOG_MAX = 60
 const ROOM_FIRST_LOOK = 12
 const ROOM_DELTA_MAX = 24
@@ -236,13 +240,17 @@ export function install(rt) {
       'Group task board guidance:',
       'For a clear request to do work or produce a deliverable, call task_board_start before starting; the user does not need to mention the board. Do not start cards for greetings, direct-answer questions, discussion, brainstorming, status checks, or messages that only report work.',
       'Start one card per independent task immediately before working on it. Reuse the same taskKey for a retry or handoff in this round. Use cardId only when a message clearly continues that exact open task from an earlier round; do not merge separate requests.',
-      'A successful work-tool result moves the card to In progress. Do not infer completion from chat text or turn end. For Done or Needs acceptance, send a structured task_board_update with specific evidence and the call id of a successful work-tool result. For Failed, cite a failed work-tool call id; a real turn error is recorded by the host. Use Blocked with specific evidence for a real blocker.',
+      'A successful work-tool result moves the card to In progress. Never mark a group task Done: only the human reviewer can approve it. When work is ready, use task_board_update with workStatus needs-acceptance, specific evidence, the call id of a successful work-tool result from this run, and structured delivery files, test results, plus optional HTTPS artifact links. The host verifies the result; links are never opened. For Failed, cite a failed work-tool call id; a real turn error is recorded by the host. Use Blocked with specific evidence for a real blocker.',
+      'If a card is returned for changes, continue the same cardId and address the reviewer feedback shown in the group task context. Submit a new delivery version for review when ready.',
+      'A legacy needs-acceptance card without structured delivery is not approved by its old free-form evidence. Resume it only when a clear new request continues that task, then submit fresh structured evidence.',
       openTasks.length ? 'Open cards in this group (ids, titles, current task keys and proof call ids):' : 'Open cards in this group: none.',
       ...openTasks.map(card => {
         const ref = card.automation?.references?.at(-1)
         const proof = card.automation?.lastSuccess?.callId ? '; last successful work call id ' + card.automation.lastSuccess.callId : ''
         const failure = card.automation?.lastFailure?.callId ? '; last failed work call id ' + card.automation.lastFailure.callId : ''
-        return '- ' + card.id + ': ' + card.title + ' [' + card.stage + '; ' + (card.automation?.workStatus ?? 'manual') + (ref ? '; taskKey ' + ref.taskKey : '') + proof + failure + ']'
+        const feedback = card.automation?.review?.decision === 'return' ? '; reviewer feedback: ' + card.automation.review.note : ''
+        const legacy = card.automation?.legacyEvidence ? '; prior unreviewed evidence (not acceptance proof): ' + card.automation.legacyEvidence : ''
+        return '- ' + card.id + ': ' + card.title + ' [' + card.stage + '; ' + (card.automation?.workStatus ?? 'manual') + (ref ? '; taskKey ' + ref.taskKey : '') + proof + failure + feedback + legacy + ']'
       }),
     ].join('\n')
     if (round.kickoff) return { text: [members, notice, leads ? adminNote(room) : '', taskContext, roomKickoff(rt.uiLanguage?.())].filter(Boolean).join('\n\n'), files: [] }
@@ -710,6 +718,28 @@ export function install(rt) {
     await ctx.sessions.flush(agent.session)
   }
   rt.postToRoom = postToRoom
+
+  rt.dispatchTaskReturn = async ({ roomId, botId, cardId, version, title, note }) => {
+    const room = rt.roomOf(roomId)
+    const bot = rt.botOf(botId)
+    if (!room || !room.members.includes(botId) || !bot) throw new Error('The original Agent is not available in this group')
+    const agent = await rt.resolveAgent(room.id)
+    const safeText = value => stripControls(String(value ?? '').replace(/@/g, '\uFF20')).trim()
+    const message = '@' + bot.name + ', the human reviewer returned task card ' + cardId + ' (delivery version ' + version + ') for changes.\n'
+      + 'Continue that same card using task_board_start with cardId ' + cardId + ' and address this feedback:\n'
+      + safeText(note).slice(0, 1000) + '\nTask: ' + safeText(title).slice(0, 160)
+    let queueAttempted = false
+    try {
+      queueAttempted = true
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: message }], source: { kind: 'user' } }))
+      await ctx.sessions.flush(agent.session)
+      return { status: 'queued' }
+    } catch (error) {
+      const safeError = stripControls(error?.message ?? error).slice(0, 500)
+      if (queueAttempted) return { status: 'unknown', error: safeError }
+      throw new Error(safeError)
+    }
+  }
 
   // A member the round moved on from (it went on working, went quiet or waited for an
   // approval) posts what its turn ended with. The member that asked for it and anyone

@@ -237,12 +237,12 @@ function decide(body) {
       try { card = JSON.parse(typeof cardStartResult.content === 'string' ? cardStartResult.content : textOf(cardStartResult.content)) } catch {}
       if (card?.id && used.id) return [tool('task_board_update', {
         id: card.id,
-        workStatus: 'done',
-        evidence: 'Read the README setup section and checked its command examples against the scripts in this checkout.',
+        workStatus: 'needs-acceptance',
+        evidence: 'Read the README setup section and identified the listed commands.',
         proofCallId: used.id,
+        delivery: { files: ['No files changed'], tests: ['Read the README setup section using the DSH read tool.'], artifacts: [] },
       })]
-    }
-    if (used?.name === 'task_board_update') return [text('I reviewed the README setup instructions and checked the listed commands.')]
+    }    if (used?.name === 'task_board_update') return [text('I reviewed the README setup instructions and checked the listed commands.')]
     if ((used?.name === 'bash' || used?.name === 'pwsh') && /DSH_SECRET_/.test(used.input?.command ?? '')) {
       return [text(`终端输出里我看到的是：${resultText.replace(/\s+/g, ' ').trim().slice(0, 200)}`)]
     }
@@ -307,6 +307,10 @@ function decide(body) {
 
   const userText = textOf(last?.content).trim()
   const groupText = messages.filter(message => message.role === 'user').flatMap(message => textBlocks(message.content)).join('\n')
+  const returnedTask = /human reviewer returned task card ([^\s]+) \(delivery version \d+\) for changes\./i.exec(userText)
+  if (returnedTask && tools.has('task_board_start')) {
+    return [tool('task_board_start', { taskKey: 'readme-setup-fix', title: 'Review README setup instructions', cardId: returnedTask[1] })]
+  }
   if (userText.startsWith('[Group chat') && groupText.includes('Please inspect the README setup instructions and list the commands mentioned.')
       && !messages.some(message => Array.isArray(message.content) && message.content.some(block => block.type === 'tool_use' && block.name === 'task_board_start'))
       && tools.has('task_board_start')) {

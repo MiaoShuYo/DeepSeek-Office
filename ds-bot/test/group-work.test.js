@@ -29,6 +29,7 @@ async function start(t, room) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-work-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(seed(room)))
   const ctx = fakeContext()
+  ctx.connection.operator = { id: 'test-human-peer' }
   const agents = new Map()
   const agentOf = (sessionId) => {
     if (!agents.has(sessionId)) {
@@ -105,7 +106,7 @@ async function start(t, room) {
     return { content: post.content, source: post.source }
   }
   await tool('list_bots', {}, 'a')
-  return { home, agentOf, emit, tool, call, begin, finish, round, say, takePost }
+  return { home, agentOf, emit, tool, call, begin, finish, round, say, takePost, hasTool: name => ctx.registeredTools.has(name) }
 }
 
 const settle = async (check) => {
@@ -628,7 +629,7 @@ test('deleting a working Bot clears its activity and tells the Bots waiting for 
   assert.equal((await host.call('state', {})).value.activity.b, undefined)
 })
 
-test('ordinary group conversation stays off the board; explicit work uses the registered lifecycle tools', async (t) => {
+test('ordinary chat stays off the board; group Agent delivery is reviewed and returned on the same card', async (t) => {
   const host = await start(t)
   const greeting = host.round('greet', host.say('Hi, how is everyone today?'))
   let gaCalls = host.agentOf('ga').calls.length
@@ -643,8 +644,8 @@ test('ordinary group conversation stays off the board; explicit work uses the re
   await settle(() => host.agentOf('ga').calls.length > gaCalls)
   const prompt = text(host.begin('ga'))
   assert.match(prompt, /For a clear request to do work or produce a deliverable, call task_board_start before starting/)
-  assert.match(prompt, /Do not start cards for greetings/)
   assert.match(prompt, /the user does not need to mention the board/)
+  assert.match(prompt, /Never mark a group task Done/)
   const card = JSON.parse(await host.tool('task_board_start', {
     taskKey: 'readme-setup', title: 'Review README setup instructions',
   }, 'ga'))
@@ -656,18 +657,70 @@ test('ordinary group conversation stays off the board; explicit work uses the re
   assert.equal((await host.call('task-board-list', { roomId: 'r1' })).value[0].automation.lastSuccess.callId, 'inspect-readme')
 
   await assert.rejects(host.tool('task_board_update', {
-    id: card.id, workStatus: 'done', evidence: 'The task is done.', proofCallId: 'invented',
-  }, 'ga'), /matching real tool result/)
-  const completed = JSON.parse(await host.tool('task_board_update', {
-    id: card.id, workStatus: 'done',
-    evidence: 'Read the README setup section and checked the named commands against the project scripts.',
-    proofCallId: 'inspect-readme',
+    id: card.id, workStatus: 'done', evidence: 'The task is done.', proofCallId: 'inspect-readme',
+  }, 'ga'), /must be one of/)
+  assert.equal(host.hasTool('task_board_review'), false)
+  const ready = JSON.parse(await host.tool('task_board_update', {
+    id: card.id, workStatus: 'needs-acceptance',
+    evidence: 'Read setup commands and compared them with project scripts.', proofCallId: 'inspect-readme',
+    delivery: { files: ['README.md'], tests: ['Compared documented commands with package scripts.'], artifacts: [] },
   }, 'ga'))
-  assert.equal(completed.stage, 'Done')
-  assert.equal(completed.automation.workStatus, 'done')
-  await assert.rejects(host.tool('task_board_start', { taskKey: 'private', title: 'Private request' }, 'b'), /authorized group member/)
-  host.finish('ga', 'The review is done.')
+  assert.equal(ready.stage, 'Awaiting acceptance')
+  assert.equal(ready.automation.delivery.version, 1)
+  host.finish('ga', 'The structured delivery is ready for human review.')
   await settle(() => work() !== undefined)
+
+  const spoof = await host.call('task-board-review', {
+    roomId: 'r1', review: { id: card.id, version: 1, decision: 'approve', reviewer: 'ga' },
+  })
+  assert.equal(spoof.ok, false)
+  const rejected = await host.call('task-board-review', {
+    roomId: 'r1', review: { id: card.id, version: 1, decision: 'return', note: 'Add a regression test for invalid input.' }, reviewer: 'ga',
+  })
+  assert.equal(rejected.ok, false)
+
+  const returned = await host.call('task-board-review', {
+    roomId: 'r1', review: { id: card.id, version: 1, decision: 'return', note: 'Add a regression test for invalid input.' },
+  })
+  assert.equal(returned.ok, true)
+  assert.equal(returned.value.id, card.id)
+  assert.equal(returned.value.automation.workStatus, 'returned')
+  assert.equal(returned.value.automation.review.dispatchStatus, 'queued')
+  const returnMessage = host.takePost()
+  assert.match(text(returnMessage), /@Chief/)
+  assert.match(text(returnMessage), /Add a regression test for invalid input/)
+
+  gaCalls = host.agentOf('ga').calls.length
+  const retryRound = host.round('review-return', returnMessage)
+  await settle(() => host.agentOf('ga').calls.length > gaCalls)
+  const retryPrompt = text(host.begin('ga'))
+  assert.match(retryPrompt, new RegExp(card.id))
+  assert.match(retryPrompt, /reviewer feedback: Add a regression test for invalid input/)
+  const resumed = JSON.parse(await host.tool('task_board_start', {
+    taskKey: 'readme-setup-fix', title: 'Review README setup instructions', cardId: card.id,
+  }, 'ga'))
+  assert.equal(resumed.id, card.id)
+  assert.equal(resumed.automation.workStatus, 'claimed')
+  await assert.rejects(host.tool('task_board_update', {
+    id: card.id, workStatus: 'needs-acceptance', evidence: 'Only a verbal promise without fresh work proof.', proofCallId: 'fake-proof',
+    delivery: { files: ['README.md'], tests: ['test requested change'] },
+  }, 'ga'), /matching real tool result/)
+  host.emit('ga', 'tool/call', { callId: 'verify-revision', name: 'read', arguments: '{}' })
+  host.emit('ga', 'tool/result', { message: { toolCallId: 'verify-revision', isError: false } })
+  const resubmitted = JSON.parse(await host.tool('task_board_update', {
+    id: card.id, workStatus: 'needs-acceptance',
+    evidence: 'Added the requested regression test and verified the setup instructions.', proofCallId: 'verify-revision',
+    delivery: { files: ['README.md', 'test/setup-docs.test.js'], tests: ['targeted test passed'], artifacts: [] },
+  }, 'ga'))
+  assert.equal(resubmitted.id, card.id)
+  assert.equal(resubmitted.automation.delivery.version, 2)
+  host.finish('ga', 'The new regression test passed.')
+  await settle(() => retryRound() !== undefined)
+  const approved = await host.call('task-board-review', {
+    roomId: 'r1', review: { id: card.id, version: 2, decision: 'approve' },
+  })
+  assert.equal(approved.value.stage, 'Done')
+  await assert.rejects(host.tool('task_board_start', { taskKey: 'private', title: 'Private request' }, 'b'), /authorized group member/)
 })
 test('a group handoff reuses one task card and a real turn error records failure', async (t) => {
   const host = await start(t)

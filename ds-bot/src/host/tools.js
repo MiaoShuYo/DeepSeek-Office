@@ -42,8 +42,8 @@ export function install(rt) {
   }))
   ctx.tools.register(defineTool({
     name: 'task_board_update',
-    description: 'Update a card in the current group. Agent work statuses need specific evidence; Done, Needs acceptance, and Failed also require the call id from a real successful or failed DSH tool result.',
-    parameters: { id: { type: 'string', required: true }, title: { type: 'string' }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, stage: { type: 'string' }, workStatus: { type: 'string', enum: ['blocked', 'failed', 'needs-acceptance', 'done'] }, evidence: { type: 'string' }, proofCallId: { type: 'string' } }, output,
+    description: 'Update a card in the current group. Agents cannot mark a card Done. To submit work for human acceptance, provide specific evidence, the successful work-tool call id from this run, and structured delivery files, test results, and optional HTTPS artifact links. Failed status needs a real failed DSH tool result.',
+    parameters: { id: { type: 'string', required: true }, title: { type: 'string' }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, stage: { type: 'string' }, workStatus: { type: 'string', enum: ['blocked', 'failed', 'needs-acceptance'] }, evidence: { type: 'string' }, proofCallId: { type: 'string' }, delivery: { type: 'object', properties: { files: { type: 'array', items: { type: 'string' }, required: true }, tests: { type: 'array', items: { type: 'string' }, required: true }, artifacts: { type: 'array', items: { type: 'string' } } }, additionalProperties: false } }, output,
     async execute(args, exec) { return JSON.stringify(await taskBoard.update(exec, args), null, 2) },
   }))
 

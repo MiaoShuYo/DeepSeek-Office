@@ -342,6 +342,12 @@ export function install(rt) {
           return ok(await taskBoard.createForBrowser(body.roomId, body.card ?? {}))
         case 'task-board-update':
           return ok(await taskBoard.updateForBrowser(body.roomId, body.card ?? {}))
+        case 'task-board-review':
+          if (Object.keys(body).some(key => !['roomId', 'review'].includes(key))) throw invalid('Review request contains unsupported fields')
+          return ok(await taskBoard.reviewForBrowser(body.roomId, body.review))
+        case 'task-board-review-retry':
+          if (Object.keys(body).some(key => !['roomId', 'review'].includes(key))) throw invalid('Retry request contains unsupported fields')
+          return ok(await taskBoard.retryReviewForBrowser(body.roomId, body.review))
         case 'diagnostics':
           await rt.load()
           return ok(await rt.diagnostics.report(body))
