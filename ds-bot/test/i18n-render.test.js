@@ -224,6 +224,13 @@ test('renders translated task board and usage empty state, then follows an Engli
     assert.ok(body.textContent.includes('乘电梯前往群聊办公室。'))
     assert.ok(body.textContent.includes('选择楼层'))
 
+    const hud = body.querySelector('.of-hud')
+    assert.ok(hud.querySelector(':scope > .of-hud-heading > .of-location-card'))
+    assert.ok(hud.querySelector(':scope > .of-hud-heading > .of-hud-toggle'))
+    for (const section of ['.of-hud-meta', '.of-hud-map', '.of-phone-launcher', '.of-game-nav']) {
+      assert.ok(hud.querySelector(':scope > ' + section), section + ' must be a separate row outside the flex header')
+    }
+
     const optionsPath = 'office-options-fixture:OfficeOverlay:office-options-fixture.out:OfficeWorkspace:office-workspace'
     globalThis.__dshI18nInitialState[optionsPath] = [undefined, undefined, undefined, 'options']
     body = render(OfficeOverlay, officeProps, 'office-options-fixture', dom)
@@ -238,6 +245,8 @@ test('renders translated task board and usage empty state, then follows an Engli
     }
     body = render(OfficeOverlay, upstairsProps, 'office-upstairs-fixture', dom)
     assert.equal(body.querySelector('.of-location-copy h1')?.textContent, 'Atlas Group')
+    assert.ok(body.querySelector('.of-hud > .of-hud-map'))
+    assert.ok(body.querySelector('.of-hud > .of-game-nav'))
     assert.ok(body.textContent.includes('接待处与休息区'))
     assert.ok(body.textContent.includes('新建群聊，添一间办公室'))
     assert.ok(body.textContent.includes('0 位成员 · 0 人工作中'))
