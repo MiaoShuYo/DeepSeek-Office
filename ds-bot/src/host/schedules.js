@@ -131,6 +131,9 @@ export function install(rt) {
     let records
     try {
       records = await service.list({ sessionId: fromId })
+      // Newer DSH versions return a global paginated catalog. Do not guess
+      // how to migrate it: keep tasks on their original part and let the turn finish.
+      if (!Array.isArray(records)) throw new Error('Unsupported DSH schedule list format')
     } catch (error) {
       rt.warn('ds-bot: tasks of %s not moved: %s', fromId, error?.message ?? error)
       return

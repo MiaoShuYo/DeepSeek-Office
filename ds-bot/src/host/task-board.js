@@ -66,12 +66,20 @@ const retryInput = input => {
 }
 const safeError = error => stripControls(error?.message ?? error).slice(0, 500)
 
+const browserReviewers = new WeakMap()
+
+// Only the owner-authenticated DSH fetch route receives these operations. The shared
+// taskBoard service used by Agent tools never has review or retry methods.
+export function taskBoardReviewerForOwnerRoute(rt) {
+  installTaskBoard(rt)
+  return browserReviewers.get(rt)
+}
+
 export function installTaskBoard(rt) {
   if (rt.taskBoard) return rt.taskBoard
   rt.state.taskBoards ??= {}
   const active = new Map()
   const calls = new Map()
-  const trustedOperatorId = rt.ctx?.connection?.operator?.id
   const currentRound = (roomId, botId) => [...(rt.roomProgress?.values?.() ?? [])]
     .find(round => round.roomId === roomId && round.speaking === botId)
   const roomFor = exec => {
@@ -313,13 +321,9 @@ export function installTaskBoard(rt) {
     return cardsFor(room).filter(card => card.stage !== 'Done' && card.automation?.workStatus !== 'done')
       .slice(-12).map(card => structuredClone(card))
   }
-  const requireOperator = () => {
-    if (typeof trustedOperatorId !== 'string' || !trustedOperatorId) throw new Error('Human review requires an authenticated DSH operator session')
-    return 'Authenticated DSH operator'
-  }
   const reviewCard = async (room, input, { retry = false } = {}) => {
     writeCheck()
-    const reviewer = requireOperator()
+    const reviewer = 'Authenticated DSH operator'
     const request = retry ? retryInput(input) : reviewInput(input)
     const card = cardsFor(room).find(item => item.id === request.id)
     if (!card) throw new Error('Task not found in this group')
@@ -398,10 +402,12 @@ export function installTaskBoard(rt) {
     listForBrowser: async roomId => listRoom(browserRoom(roomId)),
     createForBrowser: async (roomId, input) => createRoom(browserRoom(roomId), input),
     updateForBrowser: async (roomId, input) => updateRoom(browserRoom(roomId), input),
-    reviewForBrowser: async (roomId, input) => reviewCard(browserRoom(roomId), input),
-    retryReviewForBrowser: async (roomId, input) => reviewCard(browserRoom(roomId), input, { retry: true }),
     contextForRoom, noteToolCall, noteToolResult, turnEnd,
   }
+  browserReviewers.set(rt, Object.freeze({
+    reviewForBrowser: async (roomId, input) => reviewCard(browserRoom(roomId), input),
+    retryReviewForBrowser: async (roomId, input) => reviewCard(browserRoom(roomId), input, { retry: true }),
+  }))
   rt.taskBoard = service
   return service
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
-import { reminderText } from '../src/host/schedules.js'
+import { install as installSchedules, reminderText } from '../src/host/schedules.js'
 
 const TEAM = {
   version: 1,
@@ -120,4 +120,20 @@ test('a due reminder reaches a group as its prompts', () => {
   const batch = ['[SCHEDULE REMINDER BATCH]', 'framing', `reminders_json: ${JSON.stringify([{ schedule_id: 'a', reminder_prompt: 'One' }, { schedule_id: 'b', reminder_prompt: 'Two' }])}`].join('\n')
   assert.equal(reminderText(batch), '[Scheduled task] One\n[Scheduled task] Two')
   assert.equal(reminderText('plain text'), 'plain text')
+})
+
+test('a newer schedule list format does not interrupt a new part or move tasks', async () => {
+  const warnings = []
+  const schedule = {
+    async list() { return { items: [{ id: 'unrelated' }], total: 1 } },
+    async create() { assert.fail('must not create a task from an unsupported catalog') },
+    async delete() { assert.fail('must not delete from an unsupported catalog') },
+  }
+  const rt = {
+    ctx: { inject(_keys, attach) { attach({ schedule, effect() {} }) } },
+    state: {}, warn: (...args) => warnings.push(args),
+  }
+  installSchedules(rt)
+  await rt.moveSchedules('old-part', 'new-part')
+  assert.match(warnings[0].at(-1), /Unsupported DSH schedule list format/)
 })

@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { installTaskBoard } from '../src/host/task-board.js'
+import { installTaskBoard, taskBoardReviewerForOwnerRoute } from '../src/host/task-board.js'
 
-function setup({ operator = 'test-human-peer' } = {}) {
+function setup() {
   const state = { taskBoards: {} }
   const rooms = {
     'room-a': { id: 'room-a', members: ['bot-a', 'bot-c'], sessions: { 'bot-a': 'group-session-a', 'bot-c': 'group-session-c' } },
@@ -11,7 +11,7 @@ function setup({ operator = 'test-human-peer' } = {}) {
   const bots = { 'bot-a': { id: 'bot-a', name: 'Chief' }, 'bot-b': { id: 'bot-b', name: 'Writer' }, 'bot-c': { id: 'bot-c', name: 'Tester' } }
   let liveTurn
   const rt = {
-    ctx: operator ? { connection: { operator: { id: operator } } } : { connection: {} },
+    ctx: { connection: {} },
     state,
     groupOwners: new Map([['group-session-a', { botId: 'bot-a', roomId: 'room-a' }], ['group-session-c', { botId: 'bot-c', roomId: 'room-a' }], ['group-session-b', { botId: 'bot-b', roomId: 'room-b' }]]),
     roomProgress: new Map([['round-a', { roomId: 'room-a', speaking: 'bot-a', startSeq: 12 }], ['round-b', { roomId: 'room-b', speaking: 'bot-b', startSeq: 12 }]]),
@@ -22,7 +22,9 @@ function setup({ operator = 'test-human-peer' } = {}) {
     save: async () => {},
     dispatchTaskReturn: async () => ({ status: 'queued' }),
   }
-  return { board: installTaskBoard(rt), state, rt, setLiveTurn: value => { liveTurn = value } }
+  const agentBoard = installTaskBoard(rt)
+  const board = { ...agentBoard, ...taskBoardReviewerForOwnerRoute(rt) }
+  return { board, agentBoard, state, rt, setLiveTurn: value => { liveTurn = value } }
 }
 
 async function submitted(board, exec = { agent: { id: 'group-session-a' } }, values = {}) {
@@ -137,7 +139,7 @@ test('approval uses a trusted host operator and rejects fake reviewers, stale ve
   delete restartedRuntime.taskBoard
   const restartedBoard = installTaskBoard(restartedRuntime)
   assert.equal((await restartedBoard.listForBrowser('room-a'))[0].automation.workStatus, 'needs-acceptance')
-  const done = await restartedBoard.reviewForBrowser('room-a', { id: card.id, version: ready.automation.delivery.version, decision: 'approve' })
+  const done = await taskBoardReviewerForOwnerRoute(restartedRuntime).reviewForBrowser('room-a', { id: card.id, version: ready.automation.delivery.version, decision: 'approve' })
   assert.equal(done.stage, 'Done')
   assert.equal(done.automation.workStatus, 'done')
   assert.equal(done.automation.review.decision, 'approve')
@@ -237,12 +239,13 @@ test('return refuses an unavailable original Agent and does not retry an ambiguo
   await assert.rejects(uncertain.board.retryReviewForBrowser('room-a', { id: second.card.id, version: 1 }), /cannot be retried/)
 })
 
-test('review without the DSH operator scope is refused and historical Done cards remain editable', async () => {
-  const { board, state } = setup({ operator: null })
+test('Agent board has no review authority and historical Done cards remain editable', async () => {
+  const { board, agentBoard, state } = setup()
   const old = { id: 'old', title: 'Older completed automation', description: '', owner: '', labels: [], due: '', stage: 'Done', automation: { workStatus: 'done' } }
   const legacy = { id: 'legacy', title: 'Legacy incomplete task', description: '', owner: 'Chief', labels: [], due: '', stage: 'Testing', automation: { workStatus: 'needs-acceptance', evidence: 'Old free-form completion note.' } }
   state.taskBoards['room-a'] = [old, legacy]
-  await assert.rejects(board.reviewForBrowser('room-a', { id: 'old', version: 1, decision: 'approve' }), /authenticated DSH operator/)
+  assert.equal(agentBoard.reviewForBrowser, undefined)
+  assert.equal(agentBoard.retryReviewForBrowser, undefined)
   await board.updateForBrowser('room-a', { id: 'old', description: 'Historical result retained' })
   const listed = await board.listForBrowser('room-a')
   assert.equal(listed[0].stage, 'Done')

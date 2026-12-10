@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { questionReply } from './parts.js'
 import { COLORS, EXTRA_COLORS, ROUTE } from './constants.js'
-import { installTaskBoard } from './task-board.js'
+import { installTaskBoard, taskBoardReviewerForOwnerRoute } from './task-board.js'
 
 const LANGUAGES = { zh: 'Chinese (简体中文)', en: 'English' }
 
@@ -102,7 +102,7 @@ export function install(rt) {
     return rt.save()
   }
 
-  const handle = async (endpoint, payload, signal) => {
+  const handle = async (endpoint, payload, signal, ownerReviewer) => {
     try {
       const body = payload ?? {}
       await rt.refresh()
@@ -344,10 +344,10 @@ export function install(rt) {
           return ok(await taskBoard.updateForBrowser(body.roomId, body.card ?? {}))
         case 'task-board-review':
           if (Object.keys(body).some(key => !['roomId', 'review'].includes(key))) throw invalid('Review request contains unsupported fields')
-          return ok(await taskBoard.reviewForBrowser(body.roomId, body.review))
+          return ok(await ownerReviewer.reviewForBrowser(body.roomId, body.review))
         case 'task-board-review-retry':
           if (Object.keys(body).some(key => !['roomId', 'review'].includes(key))) throw invalid('Retry request contains unsupported fields')
-          return ok(await taskBoard.retryReviewForBrowser(body.roomId, body.review))
+          return ok(await ownerReviewer.retryReviewForBrowser(body.roomId, body.review))
         case 'diagnostics':
           await rt.load()
           return ok(await rt.diagnostics.report(body))
@@ -367,7 +367,9 @@ export function install(rt) {
     }
   }
 
-  // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
+  // DSH admits authenticated requests before calling this exact route; newer hosts
+  // also explicitly restrict exact routes to owner peers. Do not use a process-global
+  // operator field (older versions only), or accept identity from the request body.
   ctx.effect(() => ctx.connection.fetch.register({
     path: ROUTE,
     methods: ['POST'],
@@ -375,7 +377,7 @@ export function install(rt) {
     fetch: async (request) => {
       let body
       try { body = await request.json() } catch { body = {} }
-      const result = await handle(String(body?.endpoint ?? ''), body?.payload, request.signal)
+      const result = await handle(String(body?.endpoint ?? ''), body?.payload, request.signal, taskBoardReviewerForOwnerRoute(rt))
       return new Response(JSON.stringify(result), { status: 200, headers: { 'content-type': 'application/json' } })
     },
   }), 'ds-bot: api route')
