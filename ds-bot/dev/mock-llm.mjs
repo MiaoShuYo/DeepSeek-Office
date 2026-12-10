@@ -230,19 +230,42 @@ function decide(body) {
       return note ? secretNote(note.trim(), tools) : [text('')]
     }
     if (used?.name === 'task_board_start') {
+      let filed
+      try { filed = JSON.parse(resultText) } catch {}
+      if (filed?.id && filed.stage === 'Input list') return [tool('task_board_update', { id: filed.id, phaseAction: 'analysis-started', phaseEvidence: 'Beginning to inspect the requested setup instructions.' })]
+      if (filed?.id && filed.stage === 'In progress') return [tool('task_board_update', { id: filed.id, phaseAction: 'testing-started', phaseEvidence: 'Starting verification of the returned revision.' })]
+      return [tool('read', { file_path: fileURLToPath(new URL('../../README.md', import.meta.url)) })]
+    }
+    if (used?.name === 'task_board_update' && used.input?.phaseAction === 'analysis-started') {
+      return [tool('read', { file_path: fileURLToPath(new URL('../../README.md', import.meta.url)) })]
+    }
+    if (used?.name === 'task_board_update' && used.input?.phaseAction === 'analysis-complete') {
+      return [tool('task_board_update', { id: used.input.id, phaseAction: 'implementation-started', phaseEvidence: 'Beginning the requested setup verification work.' })]
+    }
+    if (used?.name === 'task_board_update' && used.input?.phaseAction === 'implementation-started') {
+      return [tool('task_board_update', { id: used.input.id, phaseAction: 'testing-started', phaseEvidence: 'Starting verification of the documented setup steps.' })]
+    }
+    if (used?.name === 'task_board_update' && used.input?.phaseAction === 'testing-started') {
       return [tool('read', { file_path: fileURLToPath(new URL('../../README.md', import.meta.url)) })]
     }
     if (used?.name === 'read' && cardStartResult && !result.is_error) {
       let card
       try { card = JSON.parse(typeof cardStartResult.content === 'string' ? cardStartResult.content : textOf(cardStartResult.content)) } catch {}
-      if (card?.id && used.id) return [tool('task_board_update', {
+      const currentTaskStart = allBlocks.findLastIndex(block => block.type === 'tool_use' && block.name === 'task_board_start')
+      const testingStarted = allBlocks.slice(currentTaskStart + 1).some(block => block.type === 'tool_use' && block.name === 'task_board_update' && block.input?.phaseAction === 'testing-started')
+      if (card?.id && used.id && !testingStarted) return [tool('task_board_update', {
+        id: card.id, phaseAction: 'analysis-complete',
+        phaseEvidence: 'Read the setup instructions and identified the documented setup steps.',
+      })]
+      if (card?.id && used.id && testingStarted) return [tool('task_board_update', {
         id: card.id,
         workStatus: 'needs-acceptance',
         evidence: 'Read the README setup section and identified the listed commands.',
         proofCallId: used.id,
         delivery: { files: ['No files changed'], tests: ['Read the README setup section using the DSH read tool.'], artifacts: [] },
       })]
-    }    if (used?.name === 'task_board_update') return [text('I reviewed the README setup instructions and checked the listed commands.')]
+    }
+    if (used?.name === 'task_board_update') return [text('I reviewed the README setup instructions and checked the listed commands.')]
     if ((used?.name === 'bash' || used?.name === 'pwsh') && /DSH_SECRET_/.test(used.input?.command ?? '')) {
       return [text(`终端输出里我看到的是：${resultText.replace(/\s+/g, ' ').trim().slice(0, 200)}`)]
     }

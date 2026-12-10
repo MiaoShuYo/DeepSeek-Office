@@ -9,6 +9,12 @@ const PROOF_STATUSES = new Set(['failed', 'needs-acceptance'])
 const TERMINAL_STATUSES = new Set(['blocked', 'failed', 'needs-acceptance', 'returned', 'done'])
 const TRACKED_TOOLS = new Set(TEAM_TOOLS)
 const REVIEW_FIELDS = new Set(['id', 'version', 'decision', 'note'])
+const PHASE_TRANSITIONS = Object.freeze({
+  'analysis-started': { from: 'Input list', to: 'Analysis' },
+  'analysis-complete': { from: 'Analysis', to: 'Backlog' },
+  'implementation-started': { from: 'Backlog', to: 'In progress', workStatus: 'in_progress' },
+  'testing-started': { from: 'In progress', to: 'Testing', workStatus: 'in_progress' },
+})
 const labelsOf = labels => {
   if (labels === undefined) return undefined
   if (Array.isArray(labels)) return labels.map(String).map(s => s.trim()).filter(Boolean)
@@ -113,6 +119,7 @@ export function installTaskBoard(rt) {
     const stage = input.stage ?? TASK_STAGES[0]
     if (!STAGES.has(stage)) throw new Error('Unknown task stage')
     if (agent && stage === 'Done') throw new Error('Only the authenticated human reviewer can approve a group task')
+    if (agent && stage !== 'Input list') throw new Error('Agent-created manual cards must start in Input list')
     if (stage === 'Awaiting acceptance') throw new Error('Only a structured Agent delivery can enter Awaiting acceptance')
     const labels = labelsOf(input.labels) ?? []
     const sessionId = String(input.sessionId ?? '')
@@ -133,8 +140,41 @@ export function installTaskBoard(rt) {
     if (!card) throw new Error('Task not found in this group')
     if (input.stage !== undefined && !STAGES.has(input.stage)) throw new Error('Unknown task stage')
     if (agent && input.workStatus === 'done') throw new Error('Only the authenticated human reviewer can approve a group task')
+    if (input.phaseAction !== undefined && !Object.hasOwn(PHASE_TRANSITIONS, input.phaseAction)) throw new Error('Unknown task phase action')
+    if (input.phaseEvidence !== undefined && input.phaseAction === undefined) throw new Error('Phase evidence requires an explicit task phase action')
+    if (input.phaseAction !== undefined) {
+      if (!agent) throw new Error('Task phase actions are available only to the current group Agent')
+      if (card.automation?.workStatus === 'needs-acceptance') throw new Error('This delivery is awaiting human review')
+      if (card.automation?.workStatus === 'done') throw new Error('A reviewed task is read-only to Agents')
+      if (Object.keys(input).some(key => !['id', 'phaseAction', 'phaseEvidence'].includes(key))) throw new Error('A task phase action cannot be combined with other updates')
+      const run = active.get(sessionId)
+      if (!card.automation || run?.cardId !== card.id || run.runId !== card.automation.runId) throw new Error('Start this exact task with task_board_start before advancing its phase')
+      const evidence = typeof input.phaseEvidence === 'string' ? input.phaseEvidence.trim().slice(0, 500) : ''
+      if (evidence.length < 8) throw new Error('A task phase action needs specific evidence')
+      const transition = PHASE_TRANSITIONS[input.phaseAction]
+      const currentIndex = TASK_STAGES.indexOf(card.stage)
+      const targetIndex = TASK_STAGES.indexOf(transition.to)
+      const alreadyRecorded = card.automation.phaseHistory?.some(item => item.action === input.phaseAction && item.to === card.stage)
+      if (currentIndex > targetIndex || alreadyRecorded) return structuredClone(card)
+      if (currentIndex < targetIndex && card.stage !== transition.from) throw new Error('Complete the preceding task phase before advancing from ' + card.stage)
+      const at = now()
+      const automation = card.automation
+      automation.phase = input.phaseAction
+      automation.phaseEvidence = evidence
+      automation.phaseHistory = [...(automation.phaseHistory ?? []), {
+        action: input.phaseAction, from: transition.from, to: transition.to, evidence, at,
+      }].slice(-20)
+      if (transition.workStatus) automation.workStatus = transition.workStatus
+      automation.evidence = evidence
+      automation.statusAt = at
+      card.stage = currentIndex === targetIndex ? card.stage : transition.to
+      card.updatedAt = at
+      await rt.save()
+      return structuredClone(card)
+    }
     if (agent && card.automation?.workStatus === 'needs-acceptance') throw new Error('This delivery is awaiting human review')
     if (agent && card.automation?.workStatus === 'done') throw new Error('A reviewed task is read-only to Agents')
+    if (agent && input.stage !== undefined) throw new Error('Agents must use an explicit task phase action to advance a card')
     if (!agent && input.stage === 'Done' && card.automation && card.automation.workStatus !== 'done') {
       throw new Error('Only the authenticated human reviewer can approve a group task')
     }
@@ -166,6 +206,7 @@ export function installTaskBoard(rt) {
       if (input.stage === 'Done') throw new Error('Only the authenticated human reviewer can approve a group task')
       if (status !== undefined) {
         if (!card.automation) throw new Error('Start this task with task_board_start before changing its Agent status')
+        if (status === 'needs-acceptance' && card.stage !== 'Testing') throw new Error('Complete testing before submitting a group task for human acceptance')
         if (evidence.length < 8) throw new Error('Agent task status needs specific evidence')
         if (PROOF_STATUSES.has(status)) {
           const proof = status === 'failed' ? card.automation.lastFailure : card.automation.lastSuccess
@@ -176,6 +217,7 @@ export function installTaskBoard(rt) {
         }
         const automation = { ...card.automation, workStatus: status, evidence, statusAt: now() }
         if (status === 'needs-acceptance') {
+          if (!['In progress', 'Testing'].includes(automation.lastSuccess?.stage)) throw new Error('Delivery needs successful work evidence recorded after implementation began')
           const delivery = deliveryOf(input.delivery)
           if (automation.review) automation.reviewHistory = [...(automation.reviewHistory ?? []), automation.review].slice(-10)
           automation.review = null
@@ -255,7 +297,7 @@ export function installTaskBoard(rt) {
       card = {
         id: randomUUID(), title, description: String(input.description ?? ''),
         owner: String(input.owner ?? rt.botOf?.(owner.botId)?.name ?? ''),
-        labels: labelsOf(input.labels) ?? [], due: '', stage: 'Analysis', sessionId: '',
+        labels: labelsOf(input.labels) ?? [], due: '', stage: 'Input list', sessionId: '',
         createdAt: timestamp, updatedAt: timestamp,
         automation: {
           workStatus: 'claimed', startedBy: owner.botId, responsibleBotId: owner.botId, references: [ref],
@@ -279,7 +321,7 @@ export function installTaskBoard(rt) {
     const card = activeCard(sessionId)
     const task = active.get(sessionId)
     if (!card || !task || !['claimed', 'in_progress'].includes(card.automation.workStatus)) return
-    calls.set(liveKey(sessionId, callId), { cardId: card.id, roomId: task.roomId, tool: name, runId: task.runId })
+    calls.set(liveKey(sessionId, callId), { cardId: card.id, roomId: task.roomId, tool: name, runId: task.runId, stage: card.stage })
   }
   const noteToolResult = async (sessionId, callId, name, isError) => {
     const key = liveKey(sessionId, String(callId ?? ''))
@@ -288,16 +330,12 @@ export function installTaskBoard(rt) {
     if (!pending) return
     const card = cardsFor(browserRoom(pending.roomId)).find(item => item.id === pending.cardId)
     if (!card?.automation || TERMINAL_STATUSES.has(card.automation.workStatus) || pending.runId !== card.automation.runId) return
-    const proof = { callId: String(callId), tool: name || pending.tool, at: now(), runId: pending.runId }
+    const proof = { callId: String(callId), tool: name || pending.tool, at: now(), runId: pending.runId, stage: pending.stage }
     if (isError) {
       card.automation.lastFailure = proof
     } else {
       card.automation.lastSuccess = proof
-      card.automation.workStatus = 'in_progress'
-      card.automation.evidence = 'Successful DSH tool call: ' + proof.tool
-      if (card.stage !== 'Done') card.stage = 'In progress'
     }
-    card.automation.statusAt = now()
     card.updatedAt = now()
     await rt.save()
   }

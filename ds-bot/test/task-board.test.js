@@ -29,6 +29,10 @@ function setup() {
 
 async function submitted(board, exec = { agent: { id: 'group-session-a' } }, values = {}) {
   const card = await board.start(exec, { taskKey: 'build-feature', title: 'Build feature' })
+  await board.update(exec, { id: card.id, phaseAction: 'analysis-started', phaseEvidence: 'Starting analysis of the requested task.' })
+  await board.update(exec, { id: card.id, phaseAction: 'analysis-complete', phaseEvidence: 'Mapped the requested behavior and implementation scope.' })
+  await board.update(exec, { id: card.id, phaseAction: 'implementation-started', phaseEvidence: 'Starting the requested implementation work.' })
+  await board.update(exec, { id: card.id, phaseAction: 'testing-started', phaseEvidence: 'Starting verification of the implementation.' })
   const callId = values.callId ?? 'work-success'
   board.noteToolCall(exec.agent.id, callId, 'write_file')
   await board.noteToolResult(exec.agent.id, callId, 'write_file', false)
@@ -44,9 +48,9 @@ test('browser creates, Agent reads and moves, browser reads the same persistent 
   const browserCard = await board.createForBrowser('room-a', { title: 'Review API', labels: 'api, backend' })
   assert.deepEqual((await board.list({ agent: { id: 'group-session-a' } }))[0].labels, ['api', 'backend'])
 
-  await board.update({ agent: { id: 'group-session-a' } }, { id: browserCard.id, stage: 'Testing' })
+  await board.update({ agent: { id: 'group-session-a' } }, { id: browserCard.id, description: 'Reviewed by the group Agent' })
   const browserView = await board.listForBrowser('room-a')
-  assert.equal(browserView[0].stage, 'Testing')
+  assert.equal(browserView[0].stage, 'Input list')
 
   await board.updateForBrowser('room-a', { id: browserCard.id, description: 'Ready for review' })
   assert.equal((await board.list({ agent: { id: 'group-session-a' } }))[0].description, 'Ready for review')
@@ -54,7 +58,7 @@ test('browser creates, Agent reads and moves, browser reads the same persistent 
   const restartedRuntime = { ...rt, state }
   delete restartedRuntime.taskBoard
   const restarted = installTaskBoard(restartedRuntime)
-  assert.equal((await restarted.listForBrowser('room-a'))[0].stage, 'Testing')
+  assert.equal((await restarted.listForBrowser('room-a'))[0].stage, 'Input list')
 })
 
 test('groups are isolated and direct sessions or cross-group ids are rejected', async () => {
@@ -83,7 +87,8 @@ test('automatic task starts are group-scoped, idempotent in a handoff, and resum
   const first = await board.start(exec, { taskKey: 'review-api', title: 'Review API' })
   const retry = await board.start(exec, { taskKey: 'review-api', title: 'Review API' })
   assert.equal(first.id, retry.id)
-  assert.equal(first.stage, 'Analysis')
+  assert.equal(retry.stage, 'Input list')
+  assert.equal(first.stage, 'Input list')
   assert.equal(first.automation.workStatus, 'claimed')
   assert.equal((await board.listForBrowser('room-a')).length, 1)
   await assert.rejects(board.start(exec, { taskKey: 'review-api', title: 'Review deployment' }), /different task/)
@@ -104,6 +109,78 @@ test('automatic task starts are group-scoped, idempotent in a handoff, and resum
   const continued = await board.start(exec, { taskKey: 'review-api-follow-up', title: 'Review API', cardId: first.id })
   assert.equal(continued.id, first.id)
   assert.equal(continued.automation.references.length, 2)
+})
+
+test('successful tool results record evidence only; explicit group phase actions advance one step without regressions', async () => {
+  const { board } = setup()
+  const exec = { agent: { id: 'group-session-a' } }
+  const card = await board.start(exec, { taskKey: 'explicit-phases', title: 'Implement the requested change' })
+  assert.equal(card.stage, 'Input list')
+  assert.equal(card.automation.workStatus, 'claimed')
+
+  board.noteToolCall(exec.agent.id, 'read-success', 'read')
+  await board.noteToolResult(exec.agent.id, 'read-success', 'read', false)
+  let current = (await board.listForBrowser('room-a'))[0]
+  assert.equal(current.stage, 'Input list')
+  assert.equal(current.automation.workStatus, 'claimed')
+  assert.equal(current.automation.lastSuccess.callId, 'read-success')
+  board.noteToolCall(exec.agent.id, 'powershell-inspection', 'pwsh')
+  await board.noteToolResult(exec.agent.id, 'powershell-inspection', 'pwsh', false)
+  const afterShell = (await board.listForBrowser('room-a'))[0]
+  assert.equal(afterShell.stage, 'Input list')
+  assert.equal(afterShell.automation.lastSuccess.callId, 'powershell-inspection')
+  await board.update(exec, { id: card.id, phaseAction: 'analysis-started', phaseEvidence: 'Starting analysis of the requested behavior.' })
+
+  await assert.rejects(board.update(exec, {
+    id: card.id, phaseAction: 'implementation-started', phaseEvidence: 'Skipping the required analysis phase.'
+  }), /preceding task phase/)
+  await assert.rejects(board.update(exec, { id: card.id, stage: 'In progress' }), /explicit task phase action/)
+  current = (await board.listForBrowser('room-a'))[0]
+  assert.equal(current.stage, 'Analysis')
+
+  const backlog = await board.update(exec, {
+    id: card.id, phaseAction: 'analysis-complete', phaseEvidence: 'Inspected the task requirements and settled the implementation approach.'
+  })
+  assert.equal(backlog.stage, 'Backlog')
+  await board.update(exec, {
+    id: card.id, phaseAction: 'analysis-complete', phaseEvidence: 'Retry of the already completed analysis transition.'
+  })
+  assert.equal((await board.listForBrowser('room-a'))[0].automation.phaseHistory.length, 2)
+
+  const implementation = await board.update(exec, {
+    id: card.id, phaseAction: 'implementation-started', phaseEvidence: 'Beginning implementation based on the completed analysis.'
+  })
+  assert.equal(implementation.stage, 'In progress')
+  assert.equal(implementation.automation.workStatus, 'in_progress')
+  board.noteToolCall(exec.agent.id, 'query-success', 'read')
+  await board.noteToolResult(exec.agent.id, 'query-success', 'read', false)
+  current = (await board.listForBrowser('room-a'))[0]
+  assert.equal(current.stage, 'In progress')
+  assert.equal(current.automation.workStatus, 'in_progress')
+
+  const testing = await board.update(exec, {
+    id: card.id, phaseAction: 'testing-started', phaseEvidence: 'Starting the targeted verification after implementation.'
+  })
+  assert.equal(testing.stage, 'Testing')
+  await board.update(exec, {
+    id: card.id, phaseAction: 'implementation-started', phaseEvidence: 'Late repeated action must not move this card backwards.'
+  })
+  assert.equal((await board.listForBrowser('room-a'))[0].stage, 'Testing')
+})
+
+test('task start and retries preserve an existing later stage', async () => {
+  const { board, state } = setup()
+  state.taskBoards['room-a'] = [{
+    id: 'legacy-testing', title: 'Existing verification', description: '', owner: 'Chief', labels: [], due: '', stage: 'Testing',
+  }]
+  const card = await board.start({ agent: { id: 'group-session-a' } }, {
+    taskKey: 'resume-existing-test', title: 'Existing verification', cardId: 'legacy-testing'
+  })
+  assert.equal(card.stage, 'Testing')
+  const after = await board.update({ agent: { id: 'group-session-a' } }, {
+    id: card.id, phaseAction: 'analysis-complete', phaseEvidence: 'An old transition cannot downgrade an existing later card.'
+  })
+  assert.equal(after.stage, 'Testing')
 })
 
 test('Agents submit structured evidence but cannot approve or move a task to Done', async () => {
@@ -181,6 +258,7 @@ test('return keeps the card, stores specific feedback, retries only known failur
   assert.equal(resumed.id, card.id)
   assert.equal(resumed.automation.workStatus, 'claimed')
   assert.equal(resumed.automation.review.note, 'Add a regression test for the invalid request.')
+  await board.update(exec, { id: card.id, phaseAction: 'testing-started', phaseEvidence: 'Starting verification of the returned changes.' })
   await assert.rejects(board.update(exec, {
     id: card.id, workStatus: 'needs-acceptance', evidence: 'Re-submitted without a new successful work call.', proofCallId: callId,
     delivery: { files: ['src/feature.js'], tests: ['npm test: pass'] },
@@ -203,6 +281,10 @@ test('evidence URLs are validated without fetching them and malformed delivery c
   const { board } = setup()
   const exec = { agent: { id: 'group-session-a' } }
   const card = await board.start(exec, { taskKey: 'url-check', title: 'Check artifact link handling' })
+  await board.update(exec, { id: card.id, phaseAction: 'analysis-started', phaseEvidence: 'Starting analysis of the requested task.' })
+  await board.update(exec, { id: card.id, phaseAction: 'analysis-complete', phaseEvidence: 'Reviewed the artifact link handling requirements.' })
+  await board.update(exec, { id: card.id, phaseAction: 'implementation-started', phaseEvidence: 'Beginning work on artifact link handling.' })
+  await board.update(exec, { id: card.id, phaseAction: 'testing-started', phaseEvidence: 'Starting validation of artifact link handling.' })
   board.noteToolCall(exec.agent.id, 'url-proof', 'write_file')
   await board.noteToolResult(exec.agent.id, 'url-proof', 'write_file', false)
   await assert.rejects(board.update(exec, {
@@ -215,7 +297,7 @@ test('evidence URLs are validated without fetching them and malformed delivery c
   }), /HTTPS/)
   const unchanged = (await board.listForBrowser('room-a'))[0]
   assert.equal(unchanged.title, card.title)
-  assert.equal(unchanged.stage, 'In progress')
+  assert.equal(unchanged.stage, 'Testing')
   assert.equal(unchanged.automation.workStatus, 'in_progress')
   await assert.rejects(board.createForBrowser('room-a', { title: 'Pretend review', stage: 'Awaiting acceptance' }), /structured Agent delivery/)
 })

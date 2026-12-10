@@ -36,20 +36,20 @@ export function install(rt) {
   }))
   ctx.tools.register(defineTool({
     name: 'task_board_create',
-    description: 'Create a manual card only when the user explicitly asks you to edit the board. For actual assigned work, use task_board_start.',
-    parameters: { title: { type: 'string', required: true }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, stage: { type: 'string' } }, output,
+    description: 'Create a manual card in Input list only when the user explicitly asks you to edit the board. For actual assigned work, use task_board_start.',
+    parameters: { title: { type: 'string', required: true }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' } }, output,
     async execute(args, exec) { return JSON.stringify(await taskBoard.create(exec, args), null, 2) },
   }))
   ctx.tools.register(defineTool({
     name: 'task_board_update',
-    description: 'Update a card in the current group. Agents cannot mark a card Done. To submit work for human acceptance, provide specific evidence, the successful work-tool call id from this run, and structured delivery files, test results, and optional HTTPS artifact links. Failed status needs a real failed DSH tool result.',
-    parameters: { id: { type: 'string', required: true }, title: { type: 'string' }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, stage: { type: 'string' }, workStatus: { type: 'string', enum: ['blocked', 'failed', 'needs-acceptance'] }, evidence: { type: 'string' }, proofCallId: { type: 'string' }, delivery: { type: 'object', properties: { files: { type: 'array', items: { type: 'string' }, required: true }, tests: { type: 'array', items: { type: 'string' }, required: true }, artifacts: { type: 'array', items: { type: 'string' } } }, additionalProperties: false } }, output,
+    description: 'Update a card in the current group. Use phaseAction analysis-started when you begin analysis on the filed card, then analysis-complete with specific phaseEvidence to move Analysis to Backlog, implementation-started to move Backlog to In progress, and testing-started to move In progress to Testing. Successful tools only add call evidence and never move a card. Agents cannot mark a card Done. To submit work for human acceptance, provide specific evidence, the successful work-tool call id from this run, and structured delivery files, test results, and optional HTTPS artifact links. Failed status needs a real failed DSH tool result.',
+    parameters: { id: { type: 'string', required: true }, title: { type: 'string' }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, workStatus: { type: 'string', enum: ['blocked', 'failed', 'needs-acceptance'] }, phaseAction: { type: 'string', enum: ['analysis-started', 'analysis-complete', 'implementation-started', 'testing-started'] }, phaseEvidence: { type: 'string' }, evidence: { type: 'string' }, proofCallId: { type: 'string' }, delivery: { type: 'object', properties: { files: { type: 'array', items: { type: 'string' }, required: true }, tests: { type: 'array', items: { type: 'string' }, required: true }, artifacts: { type: 'array', items: { type: 'string' } } }, additionalProperties: false } }, output,
     async execute(args, exec) { return JSON.stringify(await taskBoard.update(exec, args), null, 2) },
   }))
 
   ctx.tools.register(defineTool({
     name: 'task_board_start',
-    description: 'Start one card for a clear task assigned in the current group round, even when the user does not mention the board. Reuse taskKey for a retry or same-round handoff; pass cardId only when clearly continuing that exact open task.',
+    description: 'File one card in Input list for a clear task assigned in the current group round, even when the user does not mention the board. Reuse taskKey for a retry or same-round handoff; pass cardId only when clearly continuing that exact open task.',
     parameters: {
       taskKey: { type: 'string', required: true, description: 'A short stable key for this one task; reuse it on retry or handoff of the same group request.' },
       title: { type: 'string', required: true },

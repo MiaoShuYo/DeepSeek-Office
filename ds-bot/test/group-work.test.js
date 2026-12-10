@@ -645,6 +645,9 @@ test('ordinary chat stays off the board; group Agent delivery is reviewed and re
   const prompt = text(host.begin('ga'))
   assert.match(prompt, /For a clear request to do work or produce a deliverable, call task_board_start before starting/)
   assert.match(prompt, /the user does not need to mention the board/)
+  assert.match(prompt, /successful tool result.*never changes the card stage/)
+  assert.match(prompt, /analysis-complete/)
+  assert.match(prompt, /implementation-started/)
   assert.match(prompt, /Never mark a group task Done/)
   const card = JSON.parse(await host.tool('task_board_start', {
     taskKey: 'readme-setup', title: 'Review README setup instructions',
@@ -653,8 +656,34 @@ test('ordinary chat stays off the board; group Agent delivery is reviewed and re
 
   host.emit('ga', 'tool/call', { callId: 'inspect-readme', name: 'read', arguments: '{}' })
   host.emit('ga', 'tool/result', { message: { toolCallId: 'inspect-readme', isError: false } })
-  await settle(async () => (await host.call('task-board-list', { roomId: 'r1' })).value[0]?.stage === 'In progress')
-  assert.equal((await host.call('task-board-list', { roomId: 'r1' })).value[0].automation.lastSuccess.callId, 'inspect-readme')
+  await settle(async () => (await host.call('task-board-list', { roomId: 'r1' })).value[0]?.automation.lastSuccess?.callId === 'inspect-readme')
+  let current = (await host.call('task-board-list', { roomId: 'r1' })).value[0]
+  assert.equal(current.stage, 'Input list')
+  assert.equal(current.automation.workStatus, 'claimed')
+  await assert.rejects(host.tool('task_board_update', {
+    id: card.id, phaseAction: 'implementation-started', phaseEvidence: 'Attempt to skip the analysis step.'
+  }, 'ga'), /preceding task phase/)
+
+  const analysis = JSON.parse(await host.tool('task_board_update', { id: card.id, phaseAction: 'analysis-started', phaseEvidence: 'Beginning analysis of the requested setup instructions.' }, 'ga'))
+  assert.equal(analysis.stage, 'Analysis')
+  const backlog = JSON.parse(await host.tool('task_board_update', {
+    id: card.id, phaseAction: 'analysis-complete', phaseEvidence: 'Read the setup instructions and identified the documented setup steps.'
+  }, 'ga'))
+  assert.equal(backlog.stage, 'Backlog')
+  const implementation = JSON.parse(await host.tool('task_board_update', {
+    id: card.id, phaseAction: 'implementation-started', phaseEvidence: 'Starting the requested verification work.'
+  }, 'ga'))
+  assert.equal(implementation.stage, 'In progress')
+  const testing = JSON.parse(await host.tool('task_board_update', {
+    id: card.id, phaseAction: 'testing-started', phaseEvidence: 'Starting verification of the documented setup steps.'
+  }, 'ga'))
+  assert.equal(testing.stage, 'Testing')
+  await assert.rejects(host.tool('task_board_update', { id: card.id, workStatus: 'needs-acceptance', evidence: 'Analysis evidence is not implementation evidence.', proofCallId: 'inspect-readme', delivery: { files: ['No files changed'], tests: ['Analysis only'] } }, 'ga'), /after implementation began/)
+  host.emit('ga', 'tool/call', { callId: 'verify-implementation', name: 'read', arguments: '{}' })
+  host.emit('ga', 'tool/result', { message: { toolCallId: 'verify-implementation', isError: false } })
+  await settle(async () => (await host.call('task-board-list', { roomId: 'r1' })).value[0]?.automation.lastSuccess?.callId === 'verify-implementation')
+  current = (await host.call('task-board-list', { roomId: 'r1' })).value[0]
+  assert.equal(current.automation.lastSuccess.callId, 'verify-implementation')
 
   await assert.rejects(host.tool('task_board_update', {
     id: card.id, workStatus: 'done', evidence: 'The task is done.', proofCallId: 'inspect-readme',
@@ -662,7 +691,7 @@ test('ordinary chat stays off the board; group Agent delivery is reviewed and re
   assert.equal(host.hasTool('task_board_review'), false)
   const ready = JSON.parse(await host.tool('task_board_update', {
     id: card.id, workStatus: 'needs-acceptance',
-    evidence: 'Read setup commands and compared them with project scripts.', proofCallId: 'inspect-readme',
+    evidence: 'Read setup commands and compared them with project scripts.', proofCallId: 'verify-implementation',
     delivery: { files: ['README.md'], tests: ['Compared documented commands with package scripts.'], artifacts: [] },
   }, 'ga'))
   assert.equal(ready.stage, 'Awaiting acceptance')
@@ -701,12 +730,20 @@ test('ordinary chat stays off the board; group Agent delivery is reviewed and re
   }, 'ga'))
   assert.equal(resumed.id, card.id)
   assert.equal(resumed.automation.workStatus, 'claimed')
+  const testingAgain = JSON.parse(await host.tool('task_board_update', {
+    id: card.id, phaseAction: 'testing-started', phaseEvidence: 'Starting verification of the returned changes.'
+  }, 'ga'))
+  assert.equal(testingAgain.stage, 'Testing')
   await assert.rejects(host.tool('task_board_update', {
     id: card.id, workStatus: 'needs-acceptance', evidence: 'Only a verbal promise without fresh work proof.', proofCallId: 'fake-proof',
     delivery: { files: ['README.md'], tests: ['test requested change'] },
   }, 'ga'), /matching real tool result/)
   host.emit('ga', 'tool/call', { callId: 'verify-revision', name: 'read', arguments: '{}' })
   host.emit('ga', 'tool/result', { message: { toolCallId: 'verify-revision', isError: false } })
+  const resubmitTesting = JSON.parse(await host.tool('task_board_update', {
+    id: card.id, phaseAction: 'testing-started', phaseEvidence: 'The returned work has been revised and is ready for verification.'
+  }, 'ga'))
+  assert.equal(resubmitTesting.stage, 'Testing')
   const resubmitted = JSON.parse(await host.tool('task_board_update', {
     id: card.id, workStatus: 'needs-acceptance',
     evidence: 'Added the requested regression test and verified the setup instructions.', proofCallId: 'verify-revision',

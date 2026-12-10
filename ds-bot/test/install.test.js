@@ -174,10 +174,16 @@ test("browser API writes share cards with the registered Agent tools", async (t)
   const card = browserCreate.value
   const exec = { agent: { id: "group-session-a" } }
   const agentList = ctx.registeredTools.get("task_board_list").execute
+  const agentStart = ctx.registeredTools.get("task_board_start").execute
   const agentUpdate = ctx.registeredTools.get("task_board_update").execute
 
   assert.equal(JSON.parse(await agentList({}, exec))[0].id, card.id)
-  await agentUpdate({ id: card.id, stage: "Testing" }, exec)
+  const started = JSON.parse(await agentStart({ taskKey: 'cross-path-task', title: 'Cross-path task', cardId: card.id }, exec))
+  assert.equal(started.stage, 'Input list')
+  await agentUpdate({ id: card.id, phaseAction: 'analysis-started', phaseEvidence: 'Starting analysis of the shared task request.' }, exec)
+  await agentUpdate({ id: card.id, phaseAction: 'analysis-complete', phaseEvidence: 'Reviewed the shared task request and its scope.' }, exec)
+  await agentUpdate({ id: card.id, phaseAction: 'implementation-started', phaseEvidence: 'Starting the requested shared task work.' }, exec)
+  await agentUpdate({ id: card.id, phaseAction: 'testing-started', phaseEvidence: 'Starting verification of the shared task work.' }, exec)
   const browserList = await call("task-board-list", { roomId: "team-a" })
   assert.equal(browserList.ok, true)
   assert.equal(browserList.value[0].stage, "Testing")
