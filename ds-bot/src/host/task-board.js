@@ -439,7 +439,6 @@ export function installTaskBoard(rt) {
     start: taskStart,
     listForBrowser: async roomId => listRoom(browserRoom(roomId)),
     createForBrowser: async (roomId, input) => createRoom(browserRoom(roomId), input),
-    updateForBrowser: async (roomId, input) => updateRoom(browserRoom(roomId), input),
     contextForRoom, noteToolCall, noteToolResult, turnEnd,
   }
   browserReviewers.set(rt, Object.freeze({

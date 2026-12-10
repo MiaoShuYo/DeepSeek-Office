@@ -43,7 +43,7 @@ async function submitted(board, exec = { agent: { id: 'group-session-a' } }, val
   return { card, ready, exec, callId }
 }
 
-test('browser creates, Agent reads and moves, browser reads the same persistent room board', async () => {
+test('browser creates, Agent reads and updates, browser reads the same persistent room board', async () => {
   const { board, state, rt } = setup()
   const browserCard = await board.createForBrowser('room-a', { title: 'Review API', labels: 'api, backend' })
   assert.deepEqual((await board.list({ agent: { id: 'group-session-a' } }))[0].labels, ['api', 'backend'])
@@ -52,8 +52,8 @@ test('browser creates, Agent reads and moves, browser reads the same persistent 
   const browserView = await board.listForBrowser('room-a')
   assert.equal(browserView[0].stage, 'Input list')
 
-  await board.updateForBrowser('room-a', { id: browserCard.id, description: 'Ready for review' })
-  assert.equal((await board.list({ agent: { id: 'group-session-a' } }))[0].description, 'Ready for review')
+  await board.update({ agent: { id: 'group-session-a' } }, { id: browserCard.id, description: 'Ready for review' })
+  assert.equal((await board.listForBrowser('room-a'))[0].description, 'Ready for review')
 
   const restartedRuntime = { ...rt, state }
   delete restartedRuntime.taskBoard
@@ -67,18 +67,20 @@ test('groups are isolated and direct sessions or cross-group ids are rejected', 
   assert.deepEqual(await board.listForBrowser('room-b'), [])
   await assert.rejects(board.list({ agent: { id: 'direct-session' } }), /authorized group member/)
   await assert.rejects(board.update({ agent: { id: 'group-session-b' } }, { id: card.id, stage: 'Done' }), /not found in this group/)
-  await assert.rejects(board.updateForBrowser('room-b', { id: card.id, stage: 'Done' }), /not found in this group/)
+  assert.equal(board.updateForBrowser, undefined, 'the group browser has no manual card update operation')
   await assert.rejects(board.listForBrowser('forged-room'), /Unknown group/)
 })
 
-test('invalid stages and read-only mode never partially mutate stored cards', async () => {
+test('invalid group card creation and read-only mode never mutate stored cards', async () => {
   const { board, rt } = setup()
   const card = await board.createForBrowser('room-a', { title: 'Original' })
-  await assert.rejects(board.updateForBrowser('room-a', { id: card.id, title: 'Changed', stage: 'Not a stage' }), /Unknown task stage/)
+  await assert.rejects(board.createForBrowser('room-a', { title: 'Changed', stage: 'Not a stage' }), /Unknown task stage/)
   assert.equal((await board.listForBrowser('room-a'))[0].title, 'Original')
   rt.readOnly = () => 'State is read-only'
-  await assert.rejects(board.updateForBrowser('room-a', { id: card.id, stage: 'Done' }), /read-only/)
+  await assert.rejects(board.createForBrowser('room-a', { title: 'Read-only create' }), /read-only/)
   assert.equal((await board.listForBrowser('room-a'))[0].stage, 'Input list')
+  assert.equal((await board.listForBrowser('room-a')).length, 1)
+  assert.equal(card.title, 'Original')
 })
 
 test('automatic task starts are group-scoped, idempotent in a handoff, and resume only by the exact card id', async () => {
@@ -198,8 +200,6 @@ test('Agents submit structured evidence but cannot approve or move a task to Don
   await assert.rejects(board.update(exec, { id: card.id, workStatus: 'done', evidence: 'I say it is done.', proofCallId: callId }), /authenticated human reviewer/)
   await assert.rejects(board.update(exec, { id: card.id, stage: 'Done' }), /awaiting human review/)
   await assert.rejects(board.update(exec, { id: card.id, description: 'rewrite evidence' }), /awaiting human review/)
-  await assert.rejects(board.updateForBrowser('room-a', { id: card.id, stage: 'Testing' }), /reviewing its current evidence/)
-  await assert.rejects(board.updateForBrowser('room-a', { id: card.id, stage: 'Done' }), /authenticated human reviewer/)
   assert.equal((await board.listForBrowser('room-a'))[0].stage, 'Awaiting acceptance')
 })
 
@@ -321,17 +321,16 @@ test('return refuses an unavailable original Agent and does not retry an ambiguo
   await assert.rejects(uncertain.board.retryReviewForBrowser('room-a', { id: second.card.id, version: 1 }), /cannot be retried/)
 })
 
-test('Agent board has no review authority and historical Done cards remain editable', async () => {
+test('Agent board has no review authority and historical Done cards remain visible', async () => {
   const { board, agentBoard, state } = setup()
   const old = { id: 'old', title: 'Older completed automation', description: '', owner: '', labels: [], due: '', stage: 'Done', automation: { workStatus: 'done' } }
   const legacy = { id: 'legacy', title: 'Legacy incomplete task', description: '', owner: 'Chief', labels: [], due: '', stage: 'Testing', automation: { workStatus: 'needs-acceptance', evidence: 'Old free-form completion note.' } }
   state.taskBoards['room-a'] = [old, legacy]
   assert.equal(agentBoard.reviewForBrowser, undefined)
   assert.equal(agentBoard.retryReviewForBrowser, undefined)
-  await board.updateForBrowser('room-a', { id: 'old', description: 'Historical result retained' })
   const listed = await board.listForBrowser('room-a')
   assert.equal(listed[0].stage, 'Done')
-  assert.equal(listed[0].description, 'Historical result retained')
+  assert.equal(listed[0].description, '')
   const resumed = await board.start({ agent: { id: 'group-session-a' } }, { taskKey: 'resume-legacy', title: 'Legacy incomplete task', cardId: 'legacy' })
   assert.equal(resumed.automation.workStatus, 'claimed')
   assert.equal(resumed.automation.legacyEvidence, 'Old free-form completion note.')

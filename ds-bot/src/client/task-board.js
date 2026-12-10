@@ -24,11 +24,11 @@ const safeArtifactHref = value => {
   } catch { return null }
 }
 
-function TaskEditor({ card, sessions, stages, onSave, onClose }) {
+function TaskEditor({ card, sessions, stages, groupBoard, onSave, onClose }) {
   const [draft, setDraft] = useState(() => ({ title: '', description: '', owner: '', due: '', sessionId: '', stage: stages[0], ...card, labels: Array.isArray(card?.labels) ? card.labels.join(', ') : (card?.labels ?? '') }))
   const field = (name, label, props = {}) => h('label', { className: 'bt-task-field' }, label, h('input', { ...props, value: draft[name] ?? '', onChange: event => setDraft(value => ({ ...value, [name]: event.target.value })) }))
   const dialog = h('div', { className: 'bt-task-backdrop', onMouseDown: event => { if (event.target === event.currentTarget) onClose() } },
-    h('form', { className: 'bt-task-editor', onSubmit: event => { event.preventDefault(); if (draft.title.trim()) onSave({ ...draft, title: draft.title.trim(), id: card?.id ?? crypto.randomUUID() }) } },
+    h('form', { className: 'bt-task-editor', onSubmit: event => { event.preventDefault(); if (draft.title.trim()) onSave({ ...draft, title: draft.title.trim(), id: card?.id ?? (groupBoard ? undefined : crypto.randomUUID()) }) } },
       h('h2', null, card ? t('Edit task') : t('New task')),
       field('title', t('Title'), { required: true, autoFocus: true, maxLength: 160 }),
       h('label', { className: 'bt-task-field' }, t('Description'), h('textarea', { rows: 4, value: draft.description, onChange: event => setDraft(value => ({ ...value, description: event.target.value })) })),
@@ -98,18 +98,12 @@ export function TaskBoard({ roster, sessions, onClose, onOpenSession, roomId }) 
     ...(roster.agents ?? []).flatMap(agent => agent.sessions ?? []),
   ].filter(Boolean)), [roster])
   const availableSessions = sessions.filter(session => teamSessionIds.has(session.id))
-  const move = async (id, stage) => {
-    if (!roomId) return setCards(current => current.map(card => card.id === id ? { ...card, stage } : card))
-    setLoadState('saving'); setError('')
-    try { await call('task-board-update', { roomId, card: { id, stage } }); await refresh() }
-    catch (cause) { setError(cause?.message ?? String(cause)); setLoadState('error') }
-  }
+  const move = (id, stage) => setCards(current => current.map(card => card.id === id ? { ...card, stage } : card))
   const save = async card => {
     if (!roomId) { setCards(current => [...current.filter(row => row.id !== card.id), card]); setEditing(null); return }
     setLoadState('saving'); setError('')
     try {
-      if (card.id) await call('task-board-update', { roomId, card })
-      else await call('task-board-create', { roomId, card })
+      await call('task-board-create', { roomId, card })
       setEditing(null); await refresh()
     } catch (cause) { setError(cause?.message ?? String(cause)); setLoadState('error') }
   }
@@ -136,8 +130,8 @@ export function TaskBoard({ roster, sessions, onClose, onOpenSession, roomId }) 
       return h('article', {
         key: card.id,
         className: 'bt-task-card',
-        draggable: !awaitingReview,
-        onDragStart: event => { if (!awaitingReview) event.dataTransfer.setData('text/plain', card.id) },
+        draggable: roomId ? undefined : true,
+        onDragStart: roomId ? undefined : event => event.dataTransfer.setData('text/plain', card.id),
       },
       h('h3', null, card.title),
       card.description ? h('p', null, card.description) : null,
@@ -159,20 +153,20 @@ export function TaskBoard({ roster, sessions, onClose, onOpenSession, roomId }) 
         h('button', { type: 'button', disabled: loadState === 'saving', onClick: () => review(card, 'approve') }, t('Approve')),
         h('button', { type: 'button', disabled: loadState === 'saving', onClick: () => setReviewing({ id: card.id, version: card.automation.delivery.version, title: card.title }) }, t('Return for changes'))) : null,
       returned && dispatchStatus === 'failed' ? h('button', { type: 'button', disabled: loadState === 'saving', onClick: () => retryHandoff(card) }, t('Retry Agent handoff')) : null,
-      h('div', { className: 'bt-task-card-actions' },
-        !awaitingReview ? h('button', { type: 'button', onClick: () => setEditing(card) }, t('Edit')) : null,
-        !awaitingReview ? h('label', null, t('Move to'), h('select', {
+      !roomId && h('div', { className: 'bt-task-card-actions' },
+        h('button', { type: 'button', onClick: () => setEditing(card) }, t('Edit')),
+        h('label', null, t('Move to'), h('select', {
           value: stage,
           'aria-label': t('Move {title} to', { title: card.title }),
           onChange: event => move(card.id, event.target.value),
-        }, stages.map(target => h('option', { key: target }, t(target))))) : null))
+        }, stages.map(target => h('option', { key: target }, t(target)))))))
     })
     return h('section', {
       key: stage,
       className: 'bt-task-column',
       'data-stage': stage,
-      onDragOver: event => event.preventDefault(),
-      onDrop: event => {
+      onDragOver: roomId ? undefined : event => event.preventDefault(),
+      onDrop: roomId ? undefined : event => {
         event.preventDefault()
         const id = event.dataTransfer.getData('text/plain')
         if (id) move(id, stage)
@@ -192,7 +186,7 @@ export function TaskBoard({ roster, sessions, onClose, onOpenSession, roomId }) 
     roomId ? h('div', { className: 'bt-task-server-status' }, loadState === 'loading' ? t('Loading group task board…') : loadState === 'saving' ? t('Saving…') : null, error ? h('p', { role: 'alert' }, t(error)) : null, h('button', { type: 'button', onClick: refresh, disabled: loadState === 'loading' || loadState === 'saving' }, t('Refresh'))) : null,
     h('div', { className: 'bt-task-columns', style: { gridTemplateColumns: 'repeat(' + stages.length + ', minmax(205px, 1fr))' } }, ...columns),
     h('button', { type: 'button', className: 'bt-task-add', disabled: Boolean(roomId) && loadState !== 'ready', onClick: () => setEditing({ stage: stages[0] }) }, '+ ', t('Add task')),
-    editing ? h(TaskEditor, { card: editing.id ? editing : null, sessions: availableSessions, stages, onSave: save, onClose: () => setEditing(null) }) : null,
+    editing ? h(TaskEditor, { card: editing.id ? editing : null, sessions: availableSessions, stages, groupBoard: Boolean(roomId), onSave: save, onClose: () => setEditing(null) }) : null,
     reviewForm)
   return createPortal(board, document.body)
 }

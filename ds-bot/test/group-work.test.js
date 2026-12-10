@@ -653,6 +653,10 @@ test('ordinary chat stays off the board; group Agent delivery is reviewed and re
     taskKey: 'readme-setup', title: 'Review README setup instructions',
   }, 'ga'))
   assert.equal(card.automation.workStatus, 'claimed')
+  const manualUpdate = await host.call('task-board-update', { roomId: 'r1', card: { id: card.id, stage: 'Testing' } })
+  assert.equal(manualUpdate.ok, false)
+  assert.match(manualUpdate.error.message, /Unknown endpoint task-board-update/)
+  assert.equal((await host.call('task-board-list', { roomId: 'r1' })).value[0].stage, 'Input list')
 
   host.emit('ga', 'tool/call', { callId: 'inspect-readme', name: 'read', arguments: '{}' })
   host.emit('ga', 'tool/result', { message: { toolCallId: 'inspect-readme', isError: false } })
