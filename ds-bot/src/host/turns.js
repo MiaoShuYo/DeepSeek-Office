@@ -360,6 +360,7 @@ export function install(rt) {
       case 'tool/call': {
         const name = String(event.data?.name ?? '')
         startCall(id, entry, event.data?.callId, name, String(event.data?.arguments ?? ''))
+        rt.taskBoard?.noteToolCall(id, event.data?.callId, name)
         // A program is as quick as the tools it runs, so its sub-calls decide.
         if (rt.groupOwners.has(id) && name !== PROGRAM_TOOL) rt.workRoomTurn?.(id, name)
         break
@@ -367,15 +368,22 @@ export function install(rt) {
       case 'tool/ptc-dispatch-start': {
         const name = String(event.data?.name ?? '')
         startCall(id, entry, event.data?.subCallId, name, JSON.stringify(event.data?.arguments ?? {}))
+        rt.taskBoard?.noteToolCall(id, event.data?.subCallId, name)
         if (rt.groupOwners.has(id)) rt.workRoomTurn?.(id, name)
         break
       }
       case 'tool/ptc-dispatch':
+        void rt.taskBoard?.noteToolResult(id, event.data?.subCallId, event.data?.name, event.data?.isError === true).catch(error => rt.warn('ds-bot: task-board result hook failed: %s', error))
         endCall(id, entry, event.data?.subCallId)
         break
-      case 'tool/result':
-        endCall(id, entry, event.data?.callId)
+      case 'tool/result': {
+        const result = event.data?.message
+        const callId = result?.toolCallId
+        const call = entry.calls?.get(callId)
+        void rt.taskBoard?.noteToolResult(id, callId, call?.name, result?.isError === true).catch(error => rt.warn('ds-bot: task-board result hook failed: %s', error))
+        endCall(id, entry, callId)
         break
+      }
       case 'turn/start':
         setActivity(id, 'thinking')
         entry.turn = event.data.turn
@@ -536,6 +544,9 @@ export function install(rt) {
           }).catch(error => rt.warn('ds-bot: handing back a result failed: %s', error))
         }
         const reason = event.data?.reason
+        if (rt.groupOwners.has(id) && rt.taskBoard?.turnEnd) {
+          void rt.taskBoard.turnEnd(id, reason, switched).catch(error => rt.warn('ds-bot: task-board turn hook failed: %s', error))
+        }
         const failure = reason?.kind === 'error' && !switched ? turnFailure(reason.error) : undefined
         if (failure !== undefined) noteTurnFailure(id, failure)
         const held = rt.groupOwners.has(id) ? rt.takeRoomSteps?.(id) ?? '' : ''

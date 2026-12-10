@@ -68,7 +68,7 @@ export const TEAM_TOOLS = [
   'read_group_chat', 'remember', 'forget', 'recall', 'read_browser',
   'list_capabilities', 'save_capability', 'delete_capability',
   'attach_capability', 'detach_capability',
-  'task_board_list', 'task_board_create', 'task_board_update',
+  'task_board_list', 'task_board_create', 'task_board_update', 'task_board_start',
 ]
 // Answers a group gives to what members post after the round moved on (their finished
 // work, mostly), before the user speaks there again.

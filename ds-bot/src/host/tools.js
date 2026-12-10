@@ -36,17 +36,31 @@ export function install(rt) {
   }))
   ctx.tools.register(defineTool({
     name: 'task_board_create',
-    description: 'Create a task card in the current group task board.',
+    description: 'Create a manual card only when the user explicitly asks you to edit the board. For actual assigned work, use task_board_start.',
     parameters: { title: { type: 'string', required: true }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, stage: { type: 'string' } }, output,
     async execute(args, exec) { return JSON.stringify(await taskBoard.create(exec, args), null, 2) },
   }))
   ctx.tools.register(defineTool({
     name: 'task_board_update',
-    description: 'Update a task card in the current group task board, including moving it to another stage.',
-    parameters: { id: { type: 'string', required: true }, title: { type: 'string' }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, stage: { type: 'string' } }, output,
+    description: 'Update a card in the current group. Agent work statuses need specific evidence; Done, Needs acceptance, and Failed also require the call id from a real successful or failed DSH tool result.',
+    parameters: { id: { type: 'string', required: true }, title: { type: 'string' }, description: { type: 'string' }, owner: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } }, due: { type: 'string' }, stage: { type: 'string' }, workStatus: { type: 'string', enum: ['blocked', 'failed', 'needs-acceptance', 'done'] }, evidence: { type: 'string' }, proofCallId: { type: 'string' } }, output,
     async execute(args, exec) { return JSON.stringify(await taskBoard.update(exec, args), null, 2) },
   }))
 
+  ctx.tools.register(defineTool({
+    name: 'task_board_start',
+    description: 'Start one card for a clear task assigned in the current group round, even when the user does not mention the board. Reuse taskKey for a retry or same-round handoff; pass cardId only when clearly continuing that exact open task.',
+    parameters: {
+      taskKey: { type: 'string', required: true, description: 'A short stable key for this one task; reuse it on retry or handoff of the same group request.' },
+      title: { type: 'string', required: true },
+      description: { type: 'string' },
+      cardId: { type: 'string', description: 'An existing card id only when the group clearly asks to continue that task.' },
+      owner: { type: 'string' },
+      labels: { type: 'array', items: { type: 'string' } },
+    },
+    output,
+    async execute(args, exec) { return JSON.stringify(await taskBoard.start(exec, args), null, 2) },
+  }))
   const callerBot = (exec) => rt.botOf(rt.selfOf(exec.agent?.id))
   const callerRoom = (exec) => {
     const roomId = rt.groupOwners.get(exec.agent?.id)?.roomId

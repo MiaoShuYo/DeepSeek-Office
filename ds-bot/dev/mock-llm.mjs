@@ -202,6 +202,9 @@ function decide(body) {
     const resultText = typeof result.content === 'string' ? result.content : textOf(result.content)
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
+    const allBlocks = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
+    const cardStartCall = allBlocks.findLast(block => block.type === 'tool_use' && block.name === 'task_board_start')
+    const cardStartResult = cardStartCall && allBlocks.find(block => block.type === 'tool_result' && block.tool_use_id === cardStartCall.id)
     // "长任务 N [K]": N steps in one turn, each adding about K thousand characters (default 4).
     const openerAt = messages.findLastIndex(m => m.role === 'user' && !isResults(m) && /^长任务\s*\d+/.test(textOf(m.content).trimStart()))
     if (openerAt !== -1 && used?.name === 'list_bots') {
@@ -226,6 +229,20 @@ function decide(body) {
       const note = textBlocks(last.content).find(value => value.trim().startsWith('[Secret card]'))
       return note ? secretNote(note.trim(), tools) : [text('')]
     }
+    if (used?.name === 'task_board_start') {
+      return [tool('read', { file_path: fileURLToPath(new URL('../../README.md', import.meta.url)) })]
+    }
+    if (used?.name === 'read' && cardStartResult && !result.is_error) {
+      let card
+      try { card = JSON.parse(typeof cardStartResult.content === 'string' ? cardStartResult.content : textOf(cardStartResult.content)) } catch {}
+      if (card?.id && used.id) return [tool('task_board_update', {
+        id: card.id,
+        workStatus: 'done',
+        evidence: 'Read the README setup section and checked its command examples against the scripts in this checkout.',
+        proofCallId: used.id,
+      })]
+    }
+    if (used?.name === 'task_board_update') return [text('I reviewed the README setup instructions and checked the listed commands.')]
     if ((used?.name === 'bash' || used?.name === 'pwsh') && /DSH_SECRET_/.test(used.input?.command ?? '')) {
       return [text(`终端输出里我看到的是：${resultText.replace(/\s+/g, ' ').trim().slice(0, 200)}`)]
     }
@@ -289,6 +306,12 @@ function decide(body) {
   }
 
   const userText = textOf(last?.content).trim()
+  const groupText = messages.filter(message => message.role === 'user').flatMap(message => textBlocks(message.content)).join('\n')
+  if (userText.startsWith('[Group chat') && groupText.includes('Please inspect the README setup instructions and list the commands mentioned.')
+      && !messages.some(message => Array.isArray(message.content) && message.content.some(block => block.type === 'tool_use' && block.name === 'task_board_start'))
+      && tools.has('task_board_start')) {
+    return [tool('task_board_start', { taskKey: 'readme-setup', title: 'Review README setup instructions' })]
+  }
   // "撑爆": the provider rejects the request as past its window.
   if (userText.startsWith('撑爆')) return 'overflow'
   // A file in the message (a long Bot message, a file the user sent): DSH gives its saved

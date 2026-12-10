@@ -24,7 +24,18 @@ export const useState = initial => {
   }
   return [context.instance.slots[index], set]
 }
-export const useEffect = () => { globalThis.__dshI18nRenderContext.cursor++ }
+export const useEffect = (effect, dependencies) => {
+  const context = globalThis.__dshI18nRenderContext
+  const index = context.cursor++
+  if (!context.pendingEffects) return
+  const previous = context.instance.slots[index]
+  const changed = !previous || !Array.isArray(dependencies) || dependencies.length !== previous.dependencies?.length || dependencies.some((value, at) => !Object.is(value, previous.dependencies[at]))
+  if (changed) context.pendingEffects.push(() => {
+    previous?.cleanup?.()
+    const cleanup = effect()
+    context.instance.slots[index] = { dependencies, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+  })
+}
 export const useLayoutEffect = useEffect
 export const useCallback = callback => { globalThis.__dshI18nRenderContext.cursor++; return callback }
 export const useMemo = factory => { globalThis.__dshI18nRenderContext.cursor++; return factory() }
@@ -82,7 +93,7 @@ function renderNode(node, path, document) {
     const instance = instances.get(componentPath) ?? { slots: [] }
     instances.set(componentPath, instance)
     const previous = globalThis.__dshI18nRenderContext
-    globalThis.__dshI18nRenderContext = { cursor: 0, instance, path: componentPath }
+    globalThis.__dshI18nRenderContext = { cursor: 0, instance, path: componentPath, pendingEffects: globalThis.__dshI18nPendingEffects }
     let child
     try { child = type(props) } finally { globalThis.__dshI18nRenderContext = previous }
     return renderNode(child, `${componentPath}.out`, document)
@@ -121,8 +132,11 @@ function fakeLocale(start = 'zh') {
 }
 
 function render(component, props, path, dom) {
+  globalThis.__dshI18nPendingEffects = globalThis.__dshI18nEffectsEnabled ? [] : undefined
   const root = renderNode({ $$typeof: elementTag, type: component, props }, path, dom.window.document)
   dom.window.document.body.replaceChildren(root)
+  for (const run of globalThis.__dshI18nPendingEffects ?? []) run()
+  globalThis.__dshI18nPendingEffects = undefined
   return dom.window.document.body
 }
 
@@ -257,5 +271,69 @@ test('renders translated task board and usage empty state, then follows an Engli
     delete globalThis.document
     delete globalThis.localStorage
     delete globalThis.__dshI18nInitialState
+  }
+})
+
+test('the shared group board refreshes Agent changes while idle and pauses polling during edits', async () => {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' })
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.localStorage = dom.window.localStorage
+  const locale = fakeLocale()
+  const off = installLocale(locale)
+  const originalFetch = globalThis.fetch
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  const timers = []
+  const requests = []
+  let serverCard = { id: 'server-task', title: 'Review setup instructions', stage: 'Analysis', labels: [], automation: { workStatus: 'claimed' } }
+  globalThis.__dshI18nEffectsEnabled = true
+  globalThis.setInterval = (callback, delay) => {
+    const timer = { callback, delay, cleared: false }
+    timers.push(timer)
+    return timer
+  }
+  globalThis.clearInterval = timer => { if (timer) timer.cleared = true }
+  globalThis.fetch = async (_url, options) => {
+    const request = JSON.parse(options.body)
+    requests.push(request)
+    return { ok: true, json: async () => ({ ok: true, value: [structuredClone(serverCard)] }) }
+  }
+  try {
+    const props = { roomId: 'synthetic-room-a', roster: { bots: [], rooms: [{ id: 'synthetic-room-a', name: 'Mock team' }] }, sessions: [], onClose() {}, onOpenSession() {} }
+    let body = render(TaskBoard, props, 'automatic-group-board', dom)
+    assert.ok(body.textContent.includes(t('Loading group task board…')))
+    await new Promise(resolve => setImmediate(resolve))
+    body = render(TaskBoard, props, 'automatic-group-board', dom)
+    assert.ok(body.textContent.includes('Review setup instructions'))
+    assert.equal(timers.length, 1)
+    assert.equal(timers[0].delay, 2000)
+    assert.equal(requests[0].endpoint, 'task-board-list')
+    assert.equal(requests[0].payload.roomId, 'synthetic-room-a')
+
+    serverCard = { ...serverCard, title: 'Agent updated progress', stage: 'In progress', automation: { workStatus: 'in_progress', evidence: 'Successful DSH tool call: read' } }
+    await timers[0].callback()
+    body = render(TaskBoard, props, 'automatic-group-board', dom)
+    assert.ok(body.textContent.includes('Agent updated progress'))
+    assert.ok(body.textContent.includes('Successful DSH tool call: read'))
+
+    body.querySelector('.bt-task-add').__handlers.onClick()
+    body = render(TaskBoard, props, 'automatic-group-board', dom)
+    assert.equal(timers[0].cleared, true, 'polling stops while an editor is open')
+    const title = body.querySelector('.bt-task-editor input')
+    title.__handlers.onChange({ target: { value: 'Unfinished human draft' } })
+    body = render(TaskBoard, props, 'automatic-group-board', dom)
+    assert.equal(body.querySelector('.bt-task-editor input').value, 'Unfinished human draft')
+    assert.ok(requests.every(request => request.payload.roomId === 'synthetic-room-a'))
+  } finally {
+    for (const timer of timers) globalThis.clearInterval(timer)
+    globalThis.__dshI18nEffectsEnabled = false
+    globalThis.fetch = originalFetch
+    globalThis.setInterval = originalSetInterval
+    globalThis.clearInterval = originalClearInterval
+    off()
+    delete globalThis.window
+    delete globalThis.document
+    delete globalThis.localStorage
   }
 })

@@ -218,6 +218,23 @@ await step('user talks in the group', () => send(roomNamed('研发群').id, '大
     ?? expect(log.some(line => line.who !== 'User' && line.kind === undefined), 'no Bot answered')
 })
 
+const taskBoardRoom = await api('create-room', { name: 'Task board smoke', members: [chief().id, botNamed('Writer').id], admin: chief().id })
+await step('group greetings do not create automatic tasks', async () => {
+  await send(taskBoardRoom.id, 'Hi, how is everyone today?')
+  await settle()
+  return api('task-board-list', { roomId: taskBoardRoom.id })
+}, cards => expect(cards.length === 0, `greeting created ${cards.length} task cards`))
+
+await step('ordinary group work creates one task and shares real progress', async () => {
+  await send(taskBoardRoom.id, 'Please inspect the README setup instructions and list the commands mentioned.')
+  await settle()
+  return api('task-board-list', { roomId: taskBoardRoom.id })
+}, cards => expect(cards.length === 1
+  && cards[0].title === 'Review README setup instructions'
+  && cards[0].stage === 'Done'
+  && cards[0].automation?.workStatus === 'done'
+  && cards[0].automation?.lastSuccess?.tool === 'read', `unexpected shared group task state: ${JSON.stringify(cards)}`))
+
 await step('admin calls everyone', () => send(roomNamed('研发群').id, '讨论'), () => {
   const log = roomNamed('研发群').log ?? []
   const at = log.findLastIndex(line => line.who === 'User' && line.text === '讨论')

@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { apply } from '../index.js'
+import { apply, createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
-function start(state, { config = {}, services } = {}) {
+function start(state, { config = {}, services, captureRuntime = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-install-'))
   if (state) writeFileSync(join(home, 'state.json'), JSON.stringify(state))
   const ctx = fakeContext({ services })
@@ -16,7 +16,8 @@ function start(state, { config = {}, services } = {}) {
     route = options
     return register(options)
   }
-  const applyResult = apply(ctx, { home, ...config })
+  const runtime = captureRuntime ? createRuntime(ctx, { home, ...config }) : undefined
+  const applyResult = captureRuntime ? undefined : apply(ctx, { home, ...config })
   const call = async (endpoint, payload) => {
     const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
     return response.json()
@@ -25,7 +26,7 @@ function start(state, { config = {}, services } = {}) {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { ctx, call, stop, applyResult }
+  return { ctx, call, stop, applyResult, runtime }
 }
 
 // Listeners run, and tools are listed, in the order they are registered.
@@ -46,6 +47,7 @@ test('apply registers listeners, tools, and effects in a fixed order', (t) => {
     'tool task_board_list',
     'tool task_board_create',
     'tool task_board_update',
+    'tool task_board_start',
     'tool list_bots',
     'tool message_bot',
     'tool stop_bot',
@@ -160,9 +162,10 @@ test("browser API writes share cards with the registered Agent tools", async (t)
       },
     },
   }
-  const { ctx, call, stop } = start(team)
+  const { ctx, call, stop, runtime } = start(team, { captureRuntime: true })
   t.after(stop)
-  for (const name of ["task_board_list", "task_board_create", "task_board_update"]) {
+  runtime.roomProgress.set('active-test-round', { roomId: 'team-a', speaking: 'b2', startSeq: 1 })
+  for (const name of ["task_board_list", "task_board_create", "task_board_update", "task_board_start"]) {
     assert.equal(typeof ctx.registeredTools.get(name)?.execute, "function", name + " is registered")
   }
 

@@ -24,6 +24,7 @@ import { GROUP_LINE_READ, ROOM_LATE_ROUNDS, ROOM_REPLY_TIMEOUT_MS, ROOM_STEP_GAP
 import { escapeRegExp, headOf, splitRef, textOf } from './text.js'
 import { mentionSpans, speakerOf } from '../shared/mentions.js'
 import { GROUP_REF, output } from './tools.js'
+import { installTaskBoard } from './task-board.js'
 import { failureLine } from './turns.js'
 
 const ROOM_LOG_MAX = 60
@@ -118,6 +119,7 @@ const fileLine = file => `[File "${file.name}" (${file.bytes} bytes) attached]`
 
 export function install(rt) {
   const { ctx } = rt
+  const taskBoard = installTaskBoard(rt)
 
   // A long line keeps its start in state.json, which is written whole on every save,
   // and what a member reads of it (GROUP_LINE_READ) in a file of its own: written once,
@@ -229,12 +231,27 @@ export function install(rt) {
     const after = round.slots.length - index - 1
     const members = `Members: the user${peers.length ? `, ${peers.join(', ')}` : ''} and you${leads ? ' (admin)' : ''}. Members speak one at a time; each message is posted before the next speaker starts. ${ROOM_CALLS}`
     const notice = room.notice ? `Group notice (shared instructions for every member):\n${room.notice}` : ''
-    if (round.kickoff) return { text: [members, notice, leads ? adminNote(room) : '', roomKickoff(rt.uiLanguage?.())].filter(Boolean).join('\n\n'), files: [] }
+    const openTasks = taskBoard.contextForRoom(room.id)
+    const taskContext = [
+      'Group task board guidance:',
+      'For a clear request to do work or produce a deliverable, call task_board_start before starting; the user does not need to mention the board. Do not start cards for greetings, direct-answer questions, discussion, brainstorming, status checks, or messages that only report work.',
+      'Start one card per independent task immediately before working on it. Reuse the same taskKey for a retry or handoff in this round. Use cardId only when a message clearly continues that exact open task from an earlier round; do not merge separate requests.',
+      'A successful work-tool result moves the card to In progress. Do not infer completion from chat text or turn end. For Done or Needs acceptance, send a structured task_board_update with specific evidence and the call id of a successful work-tool result. For Failed, cite a failed work-tool call id; a real turn error is recorded by the host. Use Blocked with specific evidence for a real blocker.',
+      openTasks.length ? 'Open cards in this group (ids, titles, current task keys and proof call ids):' : 'Open cards in this group: none.',
+      ...openTasks.map(card => {
+        const ref = card.automation?.references?.at(-1)
+        const proof = card.automation?.lastSuccess?.callId ? '; last successful work call id ' + card.automation.lastSuccess.callId : ''
+        const failure = card.automation?.lastFailure?.callId ? '; last failed work call id ' + card.automation.lastFailure.callId : ''
+        return '- ' + card.id + ': ' + card.title + ' [' + card.stage + '; ' + (card.automation?.workStatus ?? 'manual') + (ref ? '; taskKey ' + ref.taskKey : '') + proof + failure + ']'
+      }),
+    ].join('\n')
+    if (round.kickoff) return { text: [members, notice, leads ? adminNote(room) : '', taskContext, roomKickoff(rt.uiLanguage?.())].filter(Boolean).join('\n\n'), files: [] }
     const working = workingIn(room).filter(item => item.bot.id !== member.id)
     const text = [
       members,
       notice,
       leads ? adminNote(room) : '',
+      taskContext,
       earlier.length ? `Earlier in the group, before this round (context only):\n${transcript(earlier, memberText(room))}` : '',
       current.length
         ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${transcript(current, memberText(room))}`

@@ -134,7 +134,7 @@ test('work past the grace lets the round go on, and the member that asked answer
   await settle(() => first() !== undefined)
   assert.deepEqual(kinds(first()), [['message', 'Chief'], ['working', 'Writer']])
 
-  host.emit('gb', 'tool/result', { callId: 'k1' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k1', isError: false } })
   host.finish('gb', '整理好了，在 docs/ 下。')
   await settle(() => host.agentOf('r1').calls.length === 1)
   const post = host.takePost()
@@ -234,7 +234,7 @@ const resultAsStep = async (t, ask) => {
   host.emit('gb', 'tool/call', { callId: 'k1', name: 'pwsh', arguments: '{}' })
   t.mock.timers.tick(ROOM_WORK_GRACE_MS)
   await settle(() => first() !== undefined)
-  host.emit('gb', 'tool/result', { callId: 'k1' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k1', isError: false } })
   host.emit('gb', 'assistant/message', { message: { content: [{ type: 'text', text: '整理好了，在 docs/ 下。' }, { type: 'tool-call', id: 'k2', name: 'pwsh', arguments: '{}' }] } })
   host.emit('gb', 'tool/call', { callId: 'k2', name: 'pwsh', arguments: '{}' })
   await settle(() => host.agentOf('r1').calls.length === 1)
@@ -242,7 +242,7 @@ const resultAsStep = async (t, ask) => {
   assert.deepEqual([step.source.progress, step.source.quiet, text(step)], [true, true, '[Group post from Writer]\n整理好了，在 docs/ 下。'])
   const stepRound = host.round('c2', step)
   await settle(() => stepRound() !== undefined)
-  host.emit('gb', 'tool/result', { callId: 'k2' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k2', isError: false } })
   host.finish('gb', '')
   return host
 }
@@ -336,7 +336,7 @@ test('a PTC program that runs only team tools does not let the round go on', asy
   host.emit('gb', 'tool/call', { callId: 'k1', name: 'run_code', arguments: '{"code":"await read_group_chat({})"}' })
   dispatch(host.emit, 'gb', 'k1', 1, 'read_group_chat')()
   dispatch(host.emit, 'gb', 'k1', 2, 'list_bots')()
-  host.emit('gb', 'tool/result', { callId: 'k1' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k1', isError: false } })
   t.mock.timers.tick(ROOM_WORK_GRACE_MS * 2)
   await settle(() => true)
   assert.equal(result(), undefined)
@@ -454,7 +454,7 @@ test('what a member writes while it works shows in the round at once, and its @ 
   const live = await progress(host)
   assert.deepEqual(live.replies.map(reply => [reply.name, reply.text]), [['Writer', '收到，我先看看 docs/ 的结构。@Tester 你等下帮我验一下']])
   assert.equal(live.speaking, 'b')
-  host.emit('gb', 'tool/result', { callId: 'k1' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k1', isError: false } })
   host.finish('gb', '整理好了。')
   await settle(() => host.agentOf('gc').calls.length === 1)
   assert.match(text(host.begin('gc')), /Writer: 收到，我先看看 docs\/ 的结构。[\s\S]*Writer: 整理好了。/)
@@ -471,7 +471,7 @@ test('a member whose every message went out while it worked counts as posted, no
   await settle(() => host.agentOf('gb').calls.length === 1)
   host.begin('gb')
   step(host, 'gb', '我看一下。', 'k1', 'list_bots')
-  host.emit('gb', 'tool/result', { callId: 'k1' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k1', isError: false } })
   host.emit('gb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
   await settle(() => result() !== undefined)
   assert.deepEqual([result().passed, result().replies.map(reply => reply.text)], [[], ['我看一下。']])
@@ -491,9 +491,9 @@ test('after the round went on, lines a member writes close together reach the gr
   await settle(() => first() !== undefined)
   assert.deepEqual(kinds(first()), [['message', 'Chief'], ['message', 'Writer'], ['working', 'Writer']])
 
-  host.emit('gb', 'tool/result', { callId: 'k1' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k1', isError: false } })
   step(host, 'gb', '目录理好了。', 'k2')
-  host.emit('gb', 'tool/result', { callId: 'k2' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k2', isError: false } })
   step(host, 'gb', '正文改完了，在改索引。', 'k3')
   await settle(() => true)
   assert.deepEqual(host.agentOf('r1').calls, [])
@@ -506,9 +506,9 @@ test('after the round went on, lines a member writes close together reach the gr
   assert.deepEqual(quiet().replies, [])
 
   // A line still held when the work ends opens the result.
-  host.emit('gb', 'tool/result', { callId: 'k3' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k3', isError: false } })
   step(host, 'gb', '索引也改完了。', 'k4')
-  host.emit('gb', 'tool/result', { callId: 'k4' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k4', isError: false } })
   host.finish('gb', '整理好了，在 docs/ 下。')
   await settle(() => host.agentOf('r1').calls.length === 1)
   const done = host.takePost()
@@ -556,7 +556,7 @@ test('a turn that a finished background job starts in a group Session posts to t
   step(host, 'gb', '下载完了，开始解压。', 'k1')
   await settle(() => host.agentOf('r1').calls.length === 1)
   assert.equal(text(host.takePost()), '[Group post from Writer]\n下载完了，开始解压。')
-  host.emit('gb', 'tool/result', { callId: 'k1' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k1', isError: false } })
   host.finish('gb', '解压好了。')
   await settle(() => host.agentOf('r1').calls.length === 1)
   const post = host.takePost()
@@ -579,7 +579,7 @@ test('a private message to a group Session is answered privately, without steps 
   host.emit('gb', 'turn/start', { turn: 1 })
   host.emit('gb', 'user/message', { content: [{ type: 'text', text: '[Message from Tester]\n能帮我看下吗' }], source: { kind: 'bot', role: 'request', senderSessionId: 'c', senderName: 'Tester', exchangeId: 'x1', hop: 0 } })
   step(host, 'gb', '我看一下。', 'k1')
-  host.emit('gb', 'tool/result', { callId: 'k1' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'k1', isError: false } })
   host.finish('gb', '看过了，没问题。')
   await settle(() => host.agentOf('c').calls.length === 1)
   assert.match(text(host.agentOf('c').calls[0]), /我看一下。\n\n看过了，没问题。/)
@@ -626,4 +626,82 @@ test('deleting a working Bot clears its activity and tells the Bots waiting for 
   host.emit('b', 'turn/start', { turn: 2 })
   host.emit('b', 'turn/end', { turn: 1, reason: { kind: 'aborted' } })
   assert.equal((await host.call('state', {})).value.activity.b, undefined)
+})
+
+test('ordinary group conversation stays off the board; explicit work uses the registered lifecycle tools', async (t) => {
+  const host = await start(t)
+  const greeting = host.round('greet', host.say('Hi, how is everyone today?'))
+  let gaCalls = host.agentOf('ga').calls.length
+  await settle(() => host.agentOf('ga').calls.length > gaCalls)
+  host.begin('ga')
+  host.finish('ga', 'Hello everyone.')
+  await settle(() => greeting() !== undefined)
+  assert.deepEqual((await host.call('task-board-list', { roomId: 'r1' })).value, [])
+
+  const work = host.round('work', host.say('Please inspect the README setup instructions and list the commands mentioned.'))
+  gaCalls = host.agentOf('ga').calls.length
+  await settle(() => host.agentOf('ga').calls.length > gaCalls)
+  const prompt = text(host.begin('ga'))
+  assert.match(prompt, /For a clear request to do work or produce a deliverable, call task_board_start before starting/)
+  assert.match(prompt, /Do not start cards for greetings/)
+  assert.match(prompt, /the user does not need to mention the board/)
+  const card = JSON.parse(await host.tool('task_board_start', {
+    taskKey: 'readme-setup', title: 'Review README setup instructions',
+  }, 'ga'))
+  assert.equal(card.automation.workStatus, 'claimed')
+
+  host.emit('ga', 'tool/call', { callId: 'inspect-readme', name: 'read', arguments: '{}' })
+  host.emit('ga', 'tool/result', { message: { toolCallId: 'inspect-readme', isError: false } })
+  await settle(async () => (await host.call('task-board-list', { roomId: 'r1' })).value[0]?.stage === 'In progress')
+  assert.equal((await host.call('task-board-list', { roomId: 'r1' })).value[0].automation.lastSuccess.callId, 'inspect-readme')
+
+  await assert.rejects(host.tool('task_board_update', {
+    id: card.id, workStatus: 'done', evidence: 'The task is done.', proofCallId: 'invented',
+  }, 'ga'), /matching real tool result/)
+  const completed = JSON.parse(await host.tool('task_board_update', {
+    id: card.id, workStatus: 'done',
+    evidence: 'Read the README setup section and checked the named commands against the project scripts.',
+    proofCallId: 'inspect-readme',
+  }, 'ga'))
+  assert.equal(completed.stage, 'Done')
+  assert.equal(completed.automation.workStatus, 'done')
+  await assert.rejects(host.tool('task_board_start', { taskKey: 'private', title: 'Private request' }, 'b'), /authorized group member/)
+  host.finish('ga', 'The review is done.')
+  await settle(() => work() !== undefined)
+})
+test('a group handoff reuses one task card and a real turn error records failure', async (t) => {
+  const host = await start(t)
+  const work = host.round('handoff', host.say('Please update and verify the README setup instructions.'))
+  let gaCalls = host.agentOf('ga').calls.length
+  await settle(() => host.agentOf('ga').calls.length > gaCalls)
+  host.begin('ga')
+  const first = JSON.parse(await host.tool('task_board_start', {
+    taskKey: 'readme-setup', title: 'Verify README setup instructions',
+  }, 'ga'))
+  host.finish('ga', '@Writer, continue the same README setup check.')
+  const gbCalls = host.agentOf('gb').calls.length
+  await settle(() => host.agentOf('gb').calls.length > gbCalls)
+  const prompt = text(host.begin('gb'))
+  assert.match(prompt, new RegExp(first.id))
+  const second = JSON.parse(await host.tool('task_board_start', {
+    taskKey: 'readme-setup', title: 'Verify README setup instructions',
+  }, 'gb'))
+  assert.equal(second.id, first.id)
+  assert.equal((await host.call('task-board-list', { roomId: 'r1' })).value.length, 1)
+  host.finish('gb', 'The same check is continuing.')
+  await settle(() => work() !== undefined)
+
+  const failedRound = host.round('failed', host.say('Please read the migration guide and check its first command.'))
+  gaCalls = host.agentOf('ga').calls.length
+  await settle(() => host.agentOf('ga').calls.length > gaCalls)
+  host.begin('ga')
+  const failing = JSON.parse(await host.tool('task_board_start', {
+    taskKey: 'migration-command', title: 'Check migration guide command',
+  }, 'ga'))
+  host.emit('ga', 'tool/call', { callId: 'read-fails', name: 'read', arguments: '{}' })
+  host.emit('ga', 'tool/result', { message: { toolCallId: 'read-fails', isError: true } })
+  host.emit('ga', 'turn/end', { turn: 3, reason: { kind: 'error', error: { code: 'MOCK_FAILURE', status: 503 } } })
+  await settle(async () => (await host.call('task-board-list', { roomId: 'r1' })).value.some(card => card.id === failing.id && card.automation.workStatus === 'failed'))
+  assert.match((await host.call('task-board-list', { roomId: 'r1' })).value.find(card => card.id === failing.id).automation.evidence, /MOCK_FAILURE/)
+  await settle(() => failedRound() !== undefined)
 })
