@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createRequire, registerHooks } from 'node:module'
 import { test } from 'node:test'
+import { createRuntime } from '../index.js'
+import { rateBuckets, ratePeriodAt } from '../src/host/usage-rates.js'
+import { RANGES, summarizeCosts } from '../src/client/usage-data.js'
+import { fakeContext } from './fake-ctx.js'
 import { installLocale, t } from '../src/client/i18n.js'
 
 const require = createRequire(`${process.env.DSH_HARNESS}/package.json`)
@@ -465,4 +472,125 @@ test('group review UI renders safe evidence, pauses polling, and sends return, r
     delete globalThis.document
     delete globalThis.localStorage
   }
+})
+
+test('the real Usage rate form saves through the host route and prices a tagged group call', async (context) => {
+  const realNow = Date.now
+  const fixedNow = Date.parse('2026-12-14T02:15:00Z')
+  Date.now = () => fixedNow
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-rate-form-'))
+  let ctx
+  context.after(async () => {
+    Date.now = realNow
+    if (ctx) await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1, mainBotIds: ['b1'], revision: 1,
+    bots: { b1: { id: 'b1', sessionId: 's-b1', name: 'Chief', instructions: '', createdAt: 1 } },
+    rooms: { r1: { id: 'r1', name: 'Fixture Group', named: true, members: ['b1'], admin: 'b1', mode: 'everyone', notice: '', sessions: { b1: 's-g1' }, log: [], createdAt: 2 } },
+    agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, whaleStored: true,
+  }))
+  ctx = fakeContext()
+  let route
+  ctx.connection.fetch.register = options => { route = options; return () => {} }
+  ctx.sessionController = { list: async () => ({ items: [] }), projections: async () => null, page: async () => ({ records: [], hasMore: false }) }
+  const rt = createRuntime(ctx, { home })
+  const call = async (endpoint, payload) => {
+    const response = await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))
+    return response.json()
+  }
+  assert.ok(route)
+  const fixtureView = {
+    now: '2026-12-14 02', rows: [['2026-12-14 02', 0, 0, 0, 1, 0, 0, 0, 1]],
+    owners: [{ key: 'b1', id: 'b1', kind: 'bot', name: 'Chief' }], kinds: ['chat'], groups: [],
+    models: [{ key: 'deepseek/v4-flash', provider: 'deepseek', model: 'v4-flash', name: 'v4-flash', providerName: 'deepseek' }],
+    rates: [], costRows: [], scanning: false,
+  }
+  globalThis.__dshI18nInitialState = Object.create(null)
+  const pagePath = 'usage-rate-form-fixture:UsagePage:usage-rate-form-fixture'
+  globalThis.__dshI18nInitialState[pagePath] = [fixtureView]
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' })
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  globalThis.localStorage = dom.window.localStorage
+  const locale = fakeLocale('en')
+  const off = installLocale(locale)
+  context.after(() => {
+    off()
+    delete globalThis.window
+    delete globalThis.document
+    delete globalThis.localStorage
+    delete globalThis.__dshI18nInitialState
+  })
+  const requests = []
+  const actions = {
+    usage: async () => fixtureView,
+    usageRateSet: payload => {
+      const request = call('usage-rate-set', payload)
+      requests.push(request)
+      return request.then(result => {
+        if (!result.ok) throw new Error(result.error?.message ?? 'usage-rate-set failed')
+        return result.value
+      })
+    },
+  }
+  const props = { roster: { byId: {}, roomsById: {} }, actions }
+  let body = render(UsagePage, props, 'usage-rate-form-fixture', dom)
+  const label = name => [...body.querySelectorAll('.bt-us-rate-form label')].find(item => item.textContent.startsWith(t(name)))
+  assert.ok(body.querySelector('.bt-us-rate-form'), body.textContent.slice(0, 300))
+  const mode = label('Rate mode').querySelector('select')
+  mode.__handlers.onChange({ target: { value: 'scheduled' } })
+  body = render(UsagePage, props, 'usage-rate-form-fixture', dom)
+  const preset = [...body.querySelectorAll('button')].find(button => button.textContent === t('Fill DeepSeek API schedule (UTC)'))
+  assert.ok(preset)
+  preset.__handlers.onClick()
+  body = render(UsagePage, props, 'usage-rate-form-fixture', dom)
+  assert.equal(label('Rate mode').querySelector('select').getAttribute('value'), 'scheduled', 'the schedule shortcut must not toggle the selected mode')
+  assert.equal(label('Billing time zone (IANA)').querySelector('input').getAttribute('value'), 'UTC')
+  assert.equal(label('Weekly peak windows').querySelector('textarea').getAttribute('value').split('\n').length, 10)
+  assert.equal(label('Peak input per 1M').querySelector('input').getAttribute('value'), '', 'the schedule shortcut must not fill prices')
+  const fill = (name, value) => {
+    const control = label(name).querySelector('input,textarea')
+    assert.ok(control, name)
+    control.__handlers.onChange({ target: { value } })
+    body = render(UsagePage, props, 'usage-rate-form-fixture', dom)
+  }
+  fill('Currency code', 'USD')
+  for (const [name, value] of [
+    ['Off-peak input per 1M', '1'], ['Off-peak cache read per 1M', '2'], ['Off-peak cache write per 1M', '3'], ['Off-peak output per 1M', '4'],
+    ['Peak input per 1M', '10'], ['Peak cache read per 1M', '20'], ['Peak cache write per 1M', '30'], ['Peak output per 1M', '40'],
+  ]) fill(name, value)
+  const form = body.querySelector('.bt-us-rate-form')
+  form.__handlers.onSubmit({ preventDefault() {} })
+  const saved = await requests.at(-1)
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  const rate = saved.value.find(item => item.provider === 'deepseek' && item.model === 'v4-flash')
+  assert.equal(rate.mode, 'scheduled')
+  assert.equal(rate.billingTimezone, 'UTC')
+  assert.equal(rate.peakWindows.length, 10)
+  assert.deepEqual(rate.offPeakDates, [])
+
+  const messages = {}
+  rt.tagUsage(messages, { sessionId: 's-g1', kind: 'turn' })
+  const meter = ctx.listeners.get('llm/stream').at(-1)
+  async function* modelStream() {
+    yield { type: 'usage', usage: { inputTokens: 10, cacheReadTokens: 2, cacheWriteTokens: 3, outputTokens: 5 } }
+  }
+  const passedChunks = []
+  for await (const chunk of meter({ messages, purpose: 'turn', provider: 'deepseek', model: 'v4-flash' }, () => modelStream())) passedChunks.push(chunk)
+  assert.equal(passedChunks.length, 1)
+  const result = await call('usage', { timeZone: 'UTC' })
+  assert.equal(result.ok, true)
+  const view = result.value
+  const cost = view.costRows.find(row => view.models[row.model].provider === 'deepseek' && view.models[row.model].model === 'v4-flash')
+  assert.ok(cost)
+  assert.equal(cost.timeBasis, 'stream-start')
+  assert.equal(cost.ratePeriod, ratePeriodAt(rate, fixedNow))
+  const buckets = rateBuckets(rate, cost.ratePeriod)
+  const expected = (10 * Number(buckets.input) + 2 * Number(buckets.cacheRead) + 3 * Number(buckets.cacheWrite) + 5 * Number(buckets.output)) / 1_000_000
+  assert.equal(cost.amount, expected)
+  assert.equal(view.groups[cost.group].id, 'r1')
+  const byGroup = summarizeCosts(view, RANGES.find(range => range.id === '7d'), 'group')
+  assert.equal(byGroup.find(entity => entity.key === 'r1')?.estimatedByCurrency.get('USD'), expected)
 })

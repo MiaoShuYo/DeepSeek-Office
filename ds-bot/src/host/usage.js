@@ -13,8 +13,9 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import { normalizeSchedule, rateBuckets, ratePeriodAt } from './usage-rates.js'
 
-const LEDGER_VERSION = 3
+const LEDGER_VERSION = 4
 const PAGE_MESSAGES = 400
 const PAGE_TIMEOUT_MS = 20_000
 const SCAN_TIMEOUT_MS = 180_000
@@ -96,8 +97,10 @@ export function foldCalls(events, from = {}) {
 function addTo(groups, row) {
   const slot = Math.floor(row.time / SLOT_MS)
   const rateId = row.rateId ?? 0
-  const id = `${row.session}\n${row.provider}\n${row.model}\n${row.kind}\n${rateId}\n${slot}`
-  const group = groups.get(id) ?? { session: row.session, provider: row.provider, model: row.model, kind: row.kind, rateId, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+  const ratePeriod = row.ratePeriod ?? (rateId > 0 ? 'fixed' : 'unpriced')
+  const timeBasis = row.timeBasis ?? (row.live ? 'record-time' : 'settlement-event')
+  const id = [row.session, row.provider, row.model, row.kind, rateId, ratePeriod, timeBasis, slot].join('\n')
+  const group = groups.get(id) ?? { session: row.session, provider: row.provider, model: row.model, kind: row.kind, rateId, ratePeriod, timeBasis, slot, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
   group.input += row.input
   group.cacheRead += row.cacheRead
   group.cacheWrite += row.cacheWrite
@@ -108,6 +111,10 @@ function addTo(groups, row) {
 
 const sameRate = (a, b) => a !== undefined && a.enabled === b.enabled && a.currency === b.currency
   && a.input === b.input && a.cacheRead === b.cacheRead && a.cacheWrite === b.cacheWrite && a.output === b.output
+  && a.mode === b.mode && a.billingTimezone === b.billingTimezone
+  && JSON.stringify(a.peakWindows ?? []) === JSON.stringify(b.peakWindows ?? [])
+  && JSON.stringify(a.offPeakDates ?? []) === JSON.stringify(b.offPeakDates ?? [])
+  && a.peakInput === b.peakInput && a.peakCacheRead === b.peakCacheRead && a.peakCacheWrite === b.peakCacheWrite && a.peakOutput === b.peakOutput
 
 function latestRate(rows, provider, model, at = Infinity) {
   let latest
@@ -178,32 +185,53 @@ function sqliteLedger(DatabaseSync, path) {
     // briefly, and the timeout must be armed before the WAL pragma can block.
     db.exec('PRAGMA busy_timeout = 5000')
     db.exec('PRAGMA journal_mode = WAL')
-    const version = db.prepare('PRAGMA user_version').get().user_version
+    let version = db.prepare('PRAGMA user_version').get().user_version
     if (version === 2) {
       db.exec(`BEGIN;
         ALTER TABLE calls ADD COLUMN rate_id INTEGER NOT NULL DEFAULT 0;
         CREATE TABLE session_groups (session TEXT PRIMARY KEY, group_id TEXT NOT NULL, name TEXT NOT NULL);
         CREATE TABLE rate_versions (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL, currency TEXT NOT NULL, input TEXT NOT NULL, cache_read TEXT NOT NULL, cache_write TEXT NOT NULL, output TEXT NOT NULL, effective_from INTEGER NOT NULL, enabled INTEGER NOT NULL);
         CREATE INDEX rate_versions_route ON rate_versions (provider, model, effective_from);
-        PRAGMA user_version = ${LEDGER_VERSION};
+        PRAGMA user_version = 3;
         COMMIT;`)
+      version = 3
+    }
+    if (version === 3) {
+      db.exec(`BEGIN;
+        ALTER TABLE calls ADD COLUMN rate_period TEXT NOT NULL DEFAULT 'fixed';
+        ALTER TABLE calls ADD COLUMN time_basis TEXT NOT NULL DEFAULT 'settlement-event';
+        UPDATE calls SET rate_period = CASE WHEN rate_id > 0 THEN 'fixed' ELSE 'unpriced' END,
+          time_basis = CASE WHEN live = 1 THEN 'record-time' ELSE 'settlement-event' END;
+        ALTER TABLE rate_versions ADD COLUMN mode TEXT NOT NULL DEFAULT 'fixed';
+        ALTER TABLE rate_versions ADD COLUMN billing_timezone TEXT NOT NULL DEFAULT '';
+        ALTER TABLE rate_versions ADD COLUMN peak_windows TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE rate_versions ADD COLUMN off_peak_dates TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE rate_versions ADD COLUMN peak_input TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE rate_versions ADD COLUMN peak_cache_read TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE rate_versions ADD COLUMN peak_cache_write TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE rate_versions ADD COLUMN peak_output TEXT NOT NULL DEFAULT '0';
+        PRAGMA user_version = 4;
+        COMMIT;`)
+      version = 4
     } else if (version === 0) {
       db.exec(`
         BEGIN;
-        CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, rate_id INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, rate_id INTEGER NOT NULL DEFAULT 0, rate_period TEXT NOT NULL DEFAULT 'unpriced', time_basis TEXT NOT NULL DEFAULT 'settlement-event');
         CREATE INDEX calls_session ON calls (session);
         CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL);
         CREATE TABLE owners (session TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
         CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);
         CREATE TABLE session_groups (session TEXT PRIMARY KEY, group_id TEXT NOT NULL, name TEXT NOT NULL);
-        CREATE TABLE rate_versions (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL, currency TEXT NOT NULL, input TEXT NOT NULL, cache_read TEXT NOT NULL, cache_write TEXT NOT NULL, output TEXT NOT NULL, effective_from INTEGER NOT NULL, enabled INTEGER NOT NULL);
+        CREATE TABLE rate_versions (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL, currency TEXT NOT NULL, input TEXT NOT NULL, cache_read TEXT NOT NULL, cache_write TEXT NOT NULL, output TEXT NOT NULL, effective_from INTEGER NOT NULL, enabled INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT 'fixed', billing_timezone TEXT NOT NULL DEFAULT '', peak_windows TEXT NOT NULL DEFAULT '[]', off_peak_dates TEXT NOT NULL DEFAULT '[]', peak_input TEXT NOT NULL DEFAULT '0', peak_cache_read TEXT NOT NULL DEFAULT '0', peak_cache_write TEXT NOT NULL DEFAULT '0', peak_output TEXT NOT NULL DEFAULT '0');
         CREATE INDEX rate_versions_route ON rate_versions (provider, model, effective_from);
-        PRAGMA user_version = ${LEDGER_VERSION};
+        PRAGMA user_version = 4;
         COMMIT;`)
-    } else if (version !== LEDGER_VERSION) {
-      throw new Error(`unsupported usage ledger version ${version}; existing data was left in place`)
+      version = 4
     }
-    const put = db.prepare('INSERT OR REPLACE INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output, rate_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    if (version !== LEDGER_VERSION) {
+      throw new Error('unsupported usage ledger version ' + version + '; existing data was left in place')
+    }
+    const put = db.prepare('INSERT OR REPLACE INTO calls (key, session, time, provider, model, kind, live, input, cache_read, cache_write, output, rate_id, rate_period, time_basis) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     const dropLogged = db.prepare('DELETE FROM calls WHERE session = ? AND live = 0')
     const getMark = db.prepare('SELECT through, fold, sealed FROM marks WHERE session = ?')
     const setMark = db.prepare('INSERT OR REPLACE INTO marks (session, through, fold, sealed) VALUES (?, ?, ?, ?)')
@@ -213,11 +241,14 @@ function sqliteLedger(DatabaseSync, path) {
     const putKind = db.prepare('INSERT OR REPLACE INTO kinds (session, kind) VALUES (?, ?)')
     const allGroups = db.prepare('SELECT session, group_id AS id, name FROM session_groups')
     const putGroup = db.prepare('INSERT OR REPLACE INTO session_groups (session, group_id, name) VALUES (?, ?, ?)')
-    const allRates = db.prepare('SELECT id, provider, model, currency, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, effective_from AS effectiveFrom, enabled FROM rate_versions')
-    const rateById = db.prepare('SELECT id, provider, model, currency, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, effective_from AS effectiveFrom, enabled FROM rate_versions WHERE id = ?')
-    const putRate = db.prepare('INSERT INTO rate_versions (provider, model, currency, input, cache_read, cache_write, output, effective_from, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    const grouped = db.prepare(`SELECT calls.session, calls.provider, calls.model, calls.kind, calls.rate_id AS rateId, session_groups.group_id AS id, session_groups.name AS name, calls.time / ${SLOT_MS} AS slot, SUM(calls.input) AS input, SUM(calls.cache_read) AS cacheRead, SUM(calls.cache_write) AS cacheWrite, SUM(calls.output) AS output, COUNT(*) AS calls FROM calls LEFT JOIN session_groups ON calls.session = session_groups.session GROUP BY calls.session, calls.provider, calls.model, calls.kind, calls.rate_id, session_groups.group_id, session_groups.name, slot`)
-    const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, row.rateId ?? 0)
+    const rateFields = 'id, provider, model, currency, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, effective_from AS effectiveFrom, enabled, mode, billing_timezone AS billingTimezone, peak_windows AS peakWindowsJson, off_peak_dates AS offPeakDatesJson, peak_input AS peakInput, peak_cache_read AS peakCacheRead, peak_cache_write AS peakCacheWrite, peak_output AS peakOutput'
+    const decodeRate = row => row === undefined ? undefined : { ...row, peakWindows: JSON.parse(row.peakWindowsJson), offPeakDates: JSON.parse(row.offPeakDatesJson), enabled: row.enabled === 1 }
+    const allRates = db.prepare('SELECT ' + rateFields + ' FROM rate_versions')
+    const rateById = db.prepare('SELECT ' + rateFields + ' FROM rate_versions WHERE id = ?')
+    const putRate = db.prepare('INSERT INTO rate_versions (provider, model, currency, input, cache_read, cache_write, output, effective_from, enabled, mode, billing_timezone, peak_windows, off_peak_dates, peak_input, peak_cache_read, peak_cache_write, peak_output) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    const groupSql = 'SELECT calls.session, calls.provider, calls.model, calls.kind, calls.rate_id AS rateId, calls.rate_period AS ratePeriod, calls.time_basis AS timeBasis, session_groups.group_id AS id, session_groups.name AS name, calls.time / ' + SLOT_MS + ' AS slot, SUM(calls.input) AS input, SUM(calls.cache_read) AS cacheRead, SUM(calls.cache_write) AS cacheWrite, SUM(calls.output) AS output, COUNT(*) AS calls FROM calls LEFT JOIN session_groups ON calls.session = session_groups.session GROUP BY calls.session, calls.provider, calls.model, calls.kind, calls.rate_id, calls.rate_period, calls.time_basis, session_groups.group_id, session_groups.name, slot'
+    const grouped = db.prepare(groupSql)
+    const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, row.rateId ?? 0, row.ratePeriod ?? (row.rateId ? 'fixed' : 'unpriced'), row.timeBasis ?? (live ? 'record-time' : 'settlement-event'))
     return {
       mark(session) {
         const row = getMark.get(session)
@@ -243,20 +274,17 @@ function sqliteLedger(DatabaseSync, path) {
       sessionGroups: () => new Map(allGroups.all().map(row => [row.session, { id: row.id, name: row.name }])),
       setGroup: (session, group) => putGroup.run(session, group.id, group.name),
       rateAt(provider, model, at) {
-        const row = latestRate(allRates.all().map(item => ({ ...item, enabled: item.enabled === 1 })), provider, model, at)
+        const row = latestRate(allRates.all().map(decodeRate), provider, model, at)
         return row?.enabled ? row : undefined
       },
-      rate(id) {
-        const row = rateById.get(id)
-        return row === undefined ? undefined : { ...row, enabled: row.enabled === 1 }
-      },
-      rates: () => currentRates(allRates.all().map(row => ({ ...row, enabled: row.enabled === 1 }))),
+      rate(id) { return decodeRate(rateById.get(id)) },
+      rates: () => currentRates(allRates.all().map(decodeRate)),
       setRate(rate, at) {
-        const history = allRates.all().map(row => ({ ...row, enabled: row.enabled === 1 }))
+        const history = allRates.all().map(decodeRate)
         const previous = latestRate(history, rate.provider, rate.model)
         if (sameRate(previous, rate)) return previous
         const effectiveFrom = Math.max(at, (previous?.effectiveFrom ?? -1) + 1)
-        const result = putRate.run(rate.provider, rate.model, rate.currency, rate.input, rate.cacheRead, rate.cacheWrite, rate.output, effectiveFrom, rate.enabled ? 1 : 0)
+        const result = putRate.run(rate.provider, rate.model, rate.currency, rate.input, rate.cacheRead, rate.cacheWrite, rate.output, effectiveFrom, rate.enabled ? 1 : 0, rate.mode, rate.billingTimezone, JSON.stringify(rate.peakWindows), JSON.stringify(rate.offPeakDates), rate.peakInput, rate.peakCacheRead, rate.peakCacheWrite, rate.peakOutput)
         return { ...rate, id: Number(result.lastInsertRowid), effectiveFrom }
       },
       groups: () => grouped.all().map(row => ({ ...row, slot: Number(row.slot), rateId: Number(row.rateId), ...(row.id === null ? { id: undefined, name: undefined } : {}) })),
@@ -468,7 +496,10 @@ export function install(rt) {
     if (events.length > 0 && events[0].seq !== from + 1) throw new Error(`the history of ${sessionId} came back with a gap`)
     const fold = foldCalls(events, mark?.fold)
     ledger.commit(sessionId, {
-      rows: fold.rows.map(row => ({ ...row, rateId: ledger.rateAt(row.provider, row.model, row.time)?.id ?? 0, key: `${sessionId}#${row.key}`, session: sessionId, kind: 'turn' })),
+      rows: fold.rows.map(row => {
+        const rate = ledger.rateAt(row.provider, row.model, row.time)
+        return { ...row, rateId: rate?.id ?? 0, ratePeriod: rate ? ratePeriodAt(rate, row.time) : 'unpriced', timeBasis: 'settlement-event', key: sessionId + '#' + row.key, session: sessionId, kind: 'turn' }
+      }),
       reset: fold.reset,
       mark: { through, fold: fold.state, sealed: sealable },
     })
@@ -623,12 +654,15 @@ export function install(rt) {
       bucket[8] += group.calls
       buckets.set(id, bucket)
       const rate = group.rateId > 0 ? ledger.rate(group.rateId) : undefined
+      const selectedRate = rate ? rateBuckets(rate, group.ratePeriod) : undefined
       costRows.push({
         hour,
         owner,
         group: groupOf(group),
         model,
         rateId: group.rateId,
+        ratePeriod: group.ratePeriod,
+        timeBasis: group.timeBasis,
         kind: kindAt,
         input: group.input,
         cacheRead: group.cacheRead,
@@ -637,7 +671,7 @@ export function install(rt) {
         calls: group.calls,
         status: rate?.enabled ? 'estimated' : 'unpriced',
         currency: rate?.enabled ? rate.currency : null,
-        amount: rate?.enabled ? (group.input * Number(rate.input) + group.cacheRead * Number(rate.cacheRead) + group.cacheWrite * Number(rate.cacheWrite) + group.output * Number(rate.output)) / 1_000_000 : null,
+        amount: rate?.enabled ? (group.input * Number(selectedRate.input) + group.cacheRead * Number(selectedRate.cacheRead) + group.cacheWrite * Number(selectedRate.cacheWrite) + group.output * Number(selectedRate.output)) / 1_000_000 : null,
       })
     }
     return {
@@ -700,15 +734,16 @@ export function install(rt) {
       try { journal(book, sessionId) } catch (error) { rt.warn('ds-bot: usage could not journal %s: %s', sessionId, error) }
     })()
   }
-  async function record({ sessionId, kind, provider, model, usage }) {
+  async function record({ sessionId, kind, provider, model, usage, time }) {
     noteSession(sessionId)
-    const time = Date.now()
-    const row = { key: `live:${randomUUID()}`, session: sessionId ?? '', time, provider: provider ?? '', model: model ?? '', kind, rateId: 0, ...tokensOf(usage) }
+    const row = { key: 'live:' + randomUUID(), session: sessionId ?? '', time, provider: provider ?? '', model: model ?? '', kind, rateId: 0, ratePeriod: 'unpriced', timeBasis: 'stream-start', ...tokensOf(usage) }
     try {
       await rt.load()
       const book = ledger ?? await openLedger()
       journal(book, row.session)
-      row.rateId = book.rateAt(row.provider, row.model, time)?.id ?? 0
+      const rate = book.rateAt(row.provider, row.model, time)
+      row.rateId = rate?.id ?? 0
+      row.ratePeriod = rate ? ratePeriodAt(rate, time) : 'unpriced'
       book.add(row)
     } catch (error) {
       if (ledger !== undefined) {
@@ -747,15 +782,32 @@ export function install(rt) {
       const currency = typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : ''
       const currencies = Intl.supportedValuesOf?.('currency')
       if (!/^[A-Z]{3}$/.test(currency) || (currencies && !currencies.includes(currency))) throw new Error('Currency must be a supported three-letter code')
+      const mode = input.mode === undefined ? (current?.mode ?? 'fixed') : input.mode
+      if (!['fixed', 'scheduled'].includes(mode)) throw new Error('Rate mode must be fixed or scheduled')
       rate = {
         provider,
         model,
         currency,
-        input: rateText(input.input, 'input'),
-        cacheRead: rateText(input.cacheRead, 'cache read'),
-        cacheWrite: rateText(input.cacheWrite, 'cache write'),
-        output: rateText(input.output, 'output'),
+        input: rateText(input.input, 'off-peak input'),
+        cacheRead: rateText(input.cacheRead, 'off-peak cache read'),
+        cacheWrite: rateText(input.cacheWrite, 'off-peak cache write'),
+        output: rateText(input.output, 'off-peak output'),
+        mode,
+        billingTimezone: '',
+        peakWindows: [],
+        offPeakDates: [],
+        peakInput: '0',
+        peakCacheRead: '0',
+        peakCacheWrite: '0',
+        peakOutput: '0',
         enabled: true,
+      }
+      if (mode === 'scheduled') {
+        Object.assign(rate, normalizeSchedule({ billingTimezone: input.billingTimezone, peakWindows: input.peakWindows, offPeakDates: input.offPeakDates }))
+        rate.peakInput = rateText(input.peakInput, 'peak input')
+        rate.peakCacheRead = rateText(input.peakCacheRead, 'peak cache read')
+        rate.peakCacheWrite = rateText(input.peakCacheWrite, 'peak cache write')
+        rate.peakOutput = rateText(input.peakOutput, 'peak output')
       }
     }
     book.setRate(rate, Date.now())
@@ -767,6 +819,7 @@ export function install(rt) {
   const counted = new WeakSet()
   // A Session's own requests are in its log; every other request is metered here.
   ctx.on('llm/stream', (options, next) => {
+    const startedAt = Date.now()
     const tag = tags.get(options.messages)
     if (tag === undefined && options.sessionId !== undefined && options.purpose === undefined) {
       noteSession(options.sessionId)
@@ -783,7 +836,7 @@ export function install(rt) {
           yield chunk
         }
       } finally {
-        if (usage !== undefined) await record({ sessionId: tag?.sessionId ?? options.sessionId, kind: tag?.kind ?? options.purpose ?? 'other', provider: options.provider, model: options.model, usage })
+        if (usage !== undefined) await record({ sessionId: tag?.sessionId ?? options.sessionId, kind: tag?.kind ?? options.purpose ?? 'other', provider: options.provider, model: options.model, usage, time: startedAt })
       }
     })()
   })

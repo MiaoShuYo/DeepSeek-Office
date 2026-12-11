@@ -280,6 +280,65 @@ test('the usage route snapshots exact provider and model rates without inventing
   await second.ctx.dispose()
 })
 
+test('scheduled route rates freeze period and time basis per logged call across quarter-hour aggregation', async (t) => {
+  const realNow = Date.now
+  let now = Date.parse('2026-12-07T01:00:00Z')
+  Date.now = () => now
+  t.after(() => { Date.now = realNow })
+  const logged = [
+    header('vendor-one', 'shared-model'),
+    message(11, 0, usage(10, 5, 2, 3), Date.parse('2026-12-07T01:09:00Z')),
+    message(12, 0, usage(10, 5, 2, 3), Date.parse('2026-12-07T01:11:00Z')),
+  ]
+  const logsExtra = { 's-g1': logged }
+  const first = start(undefined, { logsExtra })
+  let second
+  t.after(async () => {
+    await first.ctx.dispose()
+    if (second) await second.ctx.dispose()
+    rmSync(first.home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const schedule = {
+    provider: 'vendor-one', model: 'shared-model', currency: 'USD', mode: 'scheduled',
+    billingTimezone: 'UTC', peakWindows: ['Mon 01:00-01:10'], offPeakDates: [],
+    input: '1', cacheRead: '2', cacheWrite: '3', output: '4',
+    peakInput: '10', peakCacheRead: '20', peakCacheWrite: '30', peakOutput: '40',
+  }
+  assert.equal((await first.call('usage-rate-set', schedule)).ok, true)
+  let view = (await first.call('usage', { timeZone: 'UTC' })).value
+  let rows = view.costRows.filter(row => view.models[row.model].provider === 'vendor-one')
+  assert.deepEqual(rows.map(row => [row.ratePeriod, row.timeBasis, row.calls, row.amount]).sort(), [
+    ['offpeak', 'settlement-event', 1, 0.000043],
+    ['peak', 'settlement-event', 1, 0.00043],
+  ])
+  const original = rows.map(({ rateId, ratePeriod, amount, calls }) => ({ rateId, ratePeriod, amount, calls }))
+  assert.equal(original[0].rateId, original[1].rateId)
+
+  now = Date.parse('2026-12-07T01:15:00Z')
+  assert.equal((await first.call('usage-rate-set', {
+    ...schedule, input: '3', cacheRead: '4', cacheWrite: '5', output: '6',
+    peakInput: '30', peakCacheRead: '40', peakCacheWrite: '50', peakOutput: '60',
+  })).ok, true)
+  logged.push(Object.assign(message(13, 0, usage(10, 5, 2, 3), Date.parse('2026-12-07T01:16:00Z')), { seq: 3 }))
+  view = (await first.call('usage', { timeZone: 'UTC' })).value
+  rows = view.costRows.filter(row => view.models[row.model].provider === 'vendor-one')
+  const oldRows = rows.filter(row => row.calls === 1 && row.rateId === original[0].rateId)
+  assert.deepEqual(oldRows.map(row => [row.ratePeriod, row.amount]).sort(), [['offpeak', 0.000043], ['peak', 0.00043]])
+  const newRow = rows.find(row => row.rateId !== original[0].rateId)
+  assert.deepEqual(newRow && [newRow.ratePeriod, newRow.timeBasis, newRow.amount], ['offpeak', 'settlement-event', 0.000083])
+
+  await first.ctx.dispose()
+  second = start(first.home, { logsExtra })
+  view = (await second.call('usage', { timeZone: 'UTC' })).value
+  rows = view.costRows.filter(row => view.models[row.model].provider === 'vendor-one')
+  assert.deepEqual(rows.map(row => [row.rateId, row.ratePeriod, row.timeBasis, row.calls, row.amount]).sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1]))), [
+    [original[0].rateId, 'offpeak', 'settlement-event', 1, 0.000043],
+    [original[0].rateId, 'peak', 'settlement-event', 1, 0.00043],
+    [newRow.rateId, 'offpeak', 'settlement-event', 1, 0.000083],
+  ])
+  await second.ctx.dispose()
+})
+
 test('invalid estimate rates are rejected by the write endpoint', async (t) => {
   const { call, stop } = start()
   t.after(stop)
@@ -289,6 +348,50 @@ test('invalid estimate rates are rejected by the write endpoint', async (t) => {
     { provider: 'p', model: 'm', currency: 'USD', input: '-1', cacheRead: '0', cacheWrite: '0', output: '0' },
     { provider: 'p', model: 'm', currency: 'USD', input: '1.123456789', cacheRead: '0', cacheWrite: '0', output: '0' },
   ]) assert.equal((await call('usage-rate-set', rate)).ok, false)
+})
+
+test('the v3 usage ledger keeps legacy rate snapshots while adding scheduled fields', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-v3-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1, mainBotIds: ['legacy-bot'], revision: 1,
+    bots: { 'legacy-bot': { id: 'legacy-bot', sessionId: 'legacy-session', name: 'Legacy', instructions: '', createdAt: 1 } },
+    rooms: {}, agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, whaleStored: true,
+  }))
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'usage.sqlite'))
+  db.exec(`PRAGMA user_version = 3;
+    CREATE TABLE calls (key TEXT PRIMARY KEY, session TEXT NOT NULL, time INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, live INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, rate_id INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX calls_session ON calls (session);
+    CREATE TABLE marks (session TEXT PRIMARY KEY, through INTEGER NOT NULL, fold TEXT NOT NULL, sealed INTEGER NOT NULL);
+    CREATE TABLE owners (session TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL);
+    CREATE TABLE kinds (session TEXT PRIMARY KEY, kind TEXT NOT NULL);
+    CREATE TABLE session_groups (session TEXT PRIMARY KEY, group_id TEXT NOT NULL, name TEXT NOT NULL);
+    CREATE TABLE rate_versions (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, model TEXT NOT NULL, currency TEXT NOT NULL, input TEXT NOT NULL, cache_read TEXT NOT NULL, cache_write TEXT NOT NULL, output TEXT NOT NULL, effective_from INTEGER NOT NULL, enabled INTEGER NOT NULL);
+    CREATE INDEX rate_versions_route ON rate_versions (provider, model, effective_from);`)
+  db.prepare('INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run('legacy-call', 'legacy-session', Date.now(), 'legacy-vendor', 'legacy-model', 'turn', 1, 100, 10, 20, 50, 7)
+  db.prepare('INSERT INTO owners VALUES (?, ?, ?)').run('legacy-session', 'legacy-bot', 'Legacy')
+  db.prepare('INSERT INTO kinds VALUES (?, ?)').run('legacy-session', 'chat')
+  db.prepare('INSERT INTO rate_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(7, 'legacy-vendor', 'legacy-model', 'USD', '1', '2', '3', '4', 0, 1)
+  db.close()
+
+  const { call, ctx } = start(home)
+  const view = (await call('usage', { timeZone: 'UTC' })).value
+  const row = view.costRows.find(item => view.models[item.model].provider === 'legacy-vendor')
+  assert.deepEqual(row && [row.status, row.currency, row.ratePeriod, row.timeBasis, row.amount], ['estimated', 'USD', 'fixed', 'record-time', 0.00038])
+  await ctx.dispose()
+
+  const migrated = new DatabaseSync(join(home, 'usage.sqlite'))
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 4)
+  assert.equal(migrated.prepare('SELECT rate_id AS rateId, rate_period AS period, time_basis AS timeBasis FROM calls WHERE key = ?').get('legacy-call').rateId, 7)
+  const migratedCall = migrated.prepare('SELECT rate_period AS period, time_basis AS timeBasis FROM calls WHERE key = ?').get('legacy-call')
+  assert.equal(migratedCall.period, 'fixed')
+  assert.equal(migratedCall.timeBasis, 'record-time')
+  const migratedRate = migrated.prepare('SELECT mode, peak_input AS peakInput, billing_timezone AS billingTimezone FROM rate_versions WHERE id = ?').get(7)
+  assert.equal(migratedRate.mode, 'fixed')
+  assert.equal(migratedRate.peakInput, '0')
+  assert.equal(migratedRate.billingTimezone, '')
+  migrated.close()
 })
 
 test('the v2 usage ledger migrates without dropping calls or their token buckets', async (t) => {
@@ -317,8 +420,9 @@ test('the v2 usage ledger migrates without dropping calls or their token buckets
   assert.deepEqual(row && [row.input, row.cacheRead, row.cacheWrite, row.output, row.status], [17, 11, 13, 19, 'unpriced'])
   await ctx.dispose()
   const migrated = new DatabaseSync(join(home, 'usage.sqlite'))
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 3)
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 4)
   assert.equal(migrated.prepare('SELECT COUNT(*) AS count FROM calls WHERE key = ?').get('legacy-call').count, 1)
   assert.equal(migrated.prepare('SELECT rate_id AS rateId FROM calls WHERE key = ?').get('legacy-call').rateId, 0)
+  assert.equal(migrated.prepare('SELECT rate_period AS period, time_basis AS timeBasis FROM calls WHERE key = ?').get('legacy-call').period, 'unpriced')
   migrated.close()
 })

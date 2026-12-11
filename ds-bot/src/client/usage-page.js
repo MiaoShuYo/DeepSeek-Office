@@ -231,6 +231,33 @@ function ListCard({ title, count, index, children }) {
     h('div', { className: 'bt-us-rows' }, children))
 }
 
+const RATE_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const DEEPSEEK_WINDOWS = ['Mon 01:00-04:00', 'Mon 06:00-10:00', 'Tue 01:00-04:00', 'Tue 06:00-10:00', 'Wed 01:00-04:00', 'Wed 06:00-10:00', 'Thu 01:00-04:00', 'Thu 06:00-10:00', 'Fri 01:00-04:00', 'Fri 06:00-10:00']
+
+const emptyRateDraft = () => ({
+  mode: 'fixed', currency: '', input: '', cacheRead: '', cacheWrite: '', output: '',
+  billingTimezone: '', peakWindowsText: '', offPeakDatesText: '',
+  peakInput: '', peakCacheRead: '', peakCacheWrite: '', peakOutput: '',
+})
+
+function rateDraftOf(rate) {
+  if (!rate) return emptyRateDraft()
+  return {
+    mode: rate.mode ?? 'fixed', currency: rate.currency, input: rate.input, cacheRead: rate.cacheRead,
+    cacheWrite: rate.cacheWrite, output: rate.output, billingTimezone: rate.billingTimezone ?? '',
+    peakWindowsText: (rate.peakWindows ?? []).map(window => RATE_WEEKDAYS[window.day] + ' ' + window.start + '-' + window.end).join('\n'),
+    offPeakDatesText: (rate.offPeakDates ?? []).join('\n'),
+    peakInput: rate.peakInput ?? '', peakCacheRead: rate.peakCacheRead ?? '',
+    peakCacheWrite: rate.peakCacheWrite ?? '', peakOutput: rate.peakOutput ?? '',
+  }
+}
+
+export function usageRatePayload(draft) {
+  const { peakWindowsText, offPeakDatesText, ...common } = draft
+  if (common.mode !== 'scheduled') return { ...common, mode: 'fixed' }
+  return { ...common, mode: 'scheduled', peakWindows: peakWindowsText, offPeakDates: offPeakDatesText }
+}
+
 function costText(amount, currency) {
   const format = amount !== 0 && Math.abs(amount) < 0.01
     ? new Intl.NumberFormat(dateLocale(), { maximumSignificantDigits: 8 })
@@ -253,34 +280,54 @@ function CostEntity({ entity }) {
       h('span', { className: 'bt-us-cost-total' }, t('{count} tokens · {calls} calls', { count: full(entity.total), calls: full(entity.calls) }))),
     h('div', { className: 'bt-us-cost-body' },
       h(CostTokens, { sum: entity }),
-      entity.estimates.length > 0 ? h('div', { className: 'bt-us-cost-state' }, t('Estimated cost'), ': ', entity.estimates.map(item => costText(item.amount, item.currency)).join(' · '), ` (${full(entity.estimatedCalls)} ${t('calls')} · ${full(entity.estimatedTokens)} ${t('tokens')})`) : null,
+      entity.estimates.length > 0 ? h('div', { className: 'bt-us-cost-state' }, t('Estimated cost'), ': ', entity.estimates.map(item => costText(item.amount, item.currency)).join(' · '), ' (' + full(entity.estimatedCalls) + ' ' + t('calls') + ' · ' + full(entity.estimatedTokens) + ' ' + t('tokens') + ')') : null,
       entity.unpricedCalls > 0 ? h('div', { className: 'bt-us-cost-state bt-us-cost-unpriced' }, t('Unpriced: {calls} calls · {tokens} tokens', { calls: full(entity.unpricedCalls), tokens: full(entity.unpricedTokens) })) : null,
       entity.routes.map(route => h('div', { key: route.key, className: 'bt-us-cost-route' },
         h('div', { className: 'bt-us-cost-route-title' },
-          h('b', null, `${route.providerName} · ${route.modelName}`),
-          h('span', null, `${route.provider} / ${route.model} · ${kindLabel(route.use, true)}${entity.kind === 'group' ? ` · ${t('Agent')}: ${route.owner}` : ''}`)),
+          h('b', null, route.providerName + ' · ' + route.modelName),
+          h('span', null, route.provider + ' / ' + route.model + ' · ' + kindLabel(route.use, true) + (entity.kind === 'group' ? ' · ' + t('Agent') + ': ' + route.owner : ''))),
         h(CostTokens, { sum: route }),
+        h('div', { className: 'bt-us-cost-note' },
+          t('Rate period: {period}', { period: t(route.ratePeriod === 'peak' ? 'Peak period' : route.ratePeriod === 'offpeak' ? 'Off-peak period' : route.ratePeriod === 'fixed' ? 'Fixed rate' : 'Unpriced') }),
+          ' · ',
+          t('Time basis: {basis}', { basis: t(route.timeBasis === 'stream-start' ? 'Request stream start' : route.timeBasis === 'record-time' ? 'Older live record time' : 'Logged settlement event') })),
         route.status === 'estimated'
-          ? h('div', { className: 'bt-us-cost-state' }, t('Estimated cost'), ': ', costText(route.estimatedByCurrency.get(route.currency) ?? 0, route.currency), ` (${full(route.estimatedCalls)} ${t('calls')} · ${full(route.estimatedTokens)} ${t('tokens')})`)
+          ? h('div', { className: 'bt-us-cost-state' }, t('Estimated cost'), ': ', costText(route.estimatedByCurrency.get(route.currency) ?? 0, route.currency), ' (' + full(route.estimatedCalls) + ' ' + t('calls') + ' · ' + full(route.estimatedTokens) + ' ' + t('tokens') + ')')
           : h('div', { className: 'bt-us-cost-state bt-us-cost-unpriced' }, t('Unpriced: {calls} calls · {tokens} tokens', { calls: full(route.unpricedCalls), tokens: full(route.unpricedTokens) }))))))
 }
 
 function CostsCard({ entries, by, onBy, view, route, draft, onRoute, onDraft, onSave, onDisable, busy, error, saved }) {
   const routeRate = route && view.rates.find(rate => rate.provider === route.provider && rate.model === route.model)
+  const scheduled = draft.mode === 'scheduled'
+  const required = scheduled
+    ? ['input', 'cacheRead', 'cacheWrite', 'output', 'peakInput', 'peakCacheRead', 'peakCacheWrite', 'peakOutput'].some(key => draft[key] === '')
+    : ['input', 'cacheRead', 'cacheWrite', 'output'].some(key => draft[key] === '')
+  const fields = scheduled
+    ? [['input', t('Off-peak input per 1M')], ['cacheRead', t('Off-peak cache read per 1M')], ['cacheWrite', t('Off-peak cache write per 1M')], ['output', t('Off-peak output per 1M')], ['peakInput', t('Peak input per 1M')], ['peakCacheRead', t('Peak cache read per 1M')], ['peakCacheWrite', t('Peak cache write per 1M')], ['peakOutput', t('Peak output per 1M')]]
+    : [['input', t('Input per 1M')], ['cacheRead', t('Cache read per 1M')], ['cacheWrite', t('Cache write per 1M')], ['output', t('Output per 1M')]]
   return h('section', { className: 'bt-us-card bt-us-costs' },
     h('div', { className: 'bt-us-card-head' }, h('h3', null, t('Token and cost report'), h('span', null, t('Estimates · no currency conversion'))),
       h(Tabs, { label: t('Usage totals by'), value: by, onChange: onBy, options: [['agent', t('By Agent')], ['group', t('By group')]] })),
     h('p', { className: 'bt-us-cost-note' }, t('Rates are optional estimates from your own rate card. DSH does not report provider-billed costs. A saved rate applies from its save time; earlier calls stay unpriced.')),
+    h('p', { className: 'bt-us-cost-note' }, t('Costs cover token rates only, not per-call tool fees. Logged calls use the assistant settlement event time; live calls use stream start. Older live ledger rows keep their record time. These are estimates, not provider billing timestamps.')),
     entries.length ? h('div', { className: 'bt-us-cost-list' }, entries.map(entity => h(CostEntity, { key: entity.key, entity }))) : h('div', { className: 'bt-us-none' }, t('No calls in this range.')),
     h('details', { className: 'bt-us-rate-editor' },
       h('summary', null, t('Configure estimate rates')),
       h('p', { className: 'bt-us-cost-note' }, t('Set a separate rate for each exact provider and model recorded in this Usage ledger. Prices are entered per million tokens.')),
+      h('p', { className: 'bt-us-cost-note' }, t('DeepSeek API pricing schedule example: UTC weekdays 01:00–04:00 and 06:00–10:00. This only fills the time zone and windows; it does not set prices or enable scheduled mode. Enter holiday dates yourself.')),
       view.models.length ? h('form', { className: 'bt-us-rate-form', onSubmit: event => { event.preventDefault(); void onSave() } },
-        h('label', null, t('Recorded route'), h('select', { value: route?.key ?? '', onChange: event => onRoute(event.target.value) }, view.models.map(model => h('option', { key: model.key, value: model.key }, `${model.provider} / ${model.model}`)))),
+        h('label', null, t('Recorded route'), h('select', { value: route?.key ?? '', onChange: event => onRoute(event.target.value) }, view.models.map(model => h('option', { key: model.key, value: model.key }, model.provider + ' / ' + model.model)))),
         h('label', null, t('Currency code'), h('input', { value: draft.currency, maxLength: 3, autoComplete: 'off', placeholder: 'USD', onChange: event => onDraft({ ...draft, currency: event.target.value }) })),
-        ...[['input', t('Input per 1M')], ['cacheRead', t('Cache read per 1M')], ['cacheWrite', t('Cache write per 1M')], ['output', t('Output per 1M')]].map(([key, label]) => h('label', { key }, label, h('input', { type: 'text', inputMode: 'decimal', pattern: '(?:0|[1-9]\\d{0,11})(?:\\.\\d{1,8})?', value: draft[key], onChange: event => onDraft({ ...draft, [key]: event.target.value }) }))),
+        h('label', null, t('Rate mode'), h('select', { value: draft.mode, onChange: event => onDraft({ ...draft, mode: event.target.value }) },
+          h('option', { value: 'fixed' }, t('Fixed rate')),
+          h('option', { value: 'scheduled' }, t('Peak / off-peak schedule')))),
+        scheduled ? h('label', null, t('Billing time zone (IANA)'), h('input', { value: draft.billingTimezone, autoComplete: 'off', placeholder: 'UTC', onChange: event => onDraft({ ...draft, billingTimezone: event.target.value }) })) : null,
+        scheduled ? h('label', { className: 'bt-us-rate-wide' }, t('Weekly peak windows'), h('textarea', { value: draft.peakWindowsText, rows: 6, placeholder: 'Mon 01:00-04:00', onChange: event => onDraft({ ...draft, peakWindowsText: event.target.value }) }), h('small', null, t('One window per line. End is exclusive; a later end means next day.'))) : null,
+        scheduled ? h('label', { className: 'bt-us-rate-wide' }, t('Off-peak exception dates'), h('textarea', { value: draft.offPeakDatesText, rows: 3, placeholder: 'YYYY-MM-DD', onChange: event => onDraft({ ...draft, offPeakDatesText: event.target.value }) }), h('small', null, t('These dates override every weekly peak window for that local calendar day. Maintain holiday dates yourself.'))) : null,
+        scheduled ? h('div', { className: 'bt-us-rate-actions bt-us-rate-preset' }, h('button', { type: 'button', disabled: busy, onClick: () => onDraft({ ...draft, billingTimezone: 'UTC', peakWindowsText: DEEPSEEK_WINDOWS.join('\n') }) }, t('Fill DeepSeek API schedule (UTC)'))) : null,
+        ...fields.map(([key, label]) => h('label', { key }, label, h('input', { type: 'text', inputMode: 'decimal', pattern: '(?:0|[1-9]\\d{0,11})(?:\\.\\d{1,8})?', value: draft[key], onChange: event => onDraft({ ...draft, [key]: event.target.value }) }))),
         h('div', { className: 'bt-us-rate-actions' },
-          h('button', { type: 'submit', disabled: busy || !route || !draft.currency || ['input', 'cacheRead', 'cacheWrite', 'output'].some(key => draft[key] === '') }, busy ? t('Saving…') : t('Save estimate rate')),
+          h('button', { type: 'submit', disabled: busy || !route || !draft.currency || required || (scheduled && (!draft.billingTimezone || !draft.peakWindowsText.trim())) }, busy ? t('Saving…') : t('Save estimate rate')),
           routeRate ? h('button', { type: 'button', disabled: busy, onClick: () => void onDisable() }, t('Disable current rate')) : null),
         error ? h('div', { className: 'bt-error', role: 'alert' }, error) : null,
         saved ? h('div', { className: 'bt-us-cost-state', role: 'status' }, t('Rate saved; it applies to future calls.')) : null)
@@ -459,7 +506,7 @@ export function UsagePage({ roster, actions, focusId }) {
   const [by, setBy] = useState('bot')
   const [costBy, setCostBy] = useState('agent')
   const [costRouteKey, setCostRouteKey] = useState('')
-  const [rateDraft, setRateDraft] = useState({ currency: '', input: '', cacheRead: '', cacheWrite: '', output: '' })
+  const [rateDraft, setRateDraft] = useState(emptyRateDraft)
   const [rateBusy, setRateBusy] = useState(false)
   const [rateError, setRateError] = useState('')
   const [rateSaved, setRateSaved] = useState(false)
@@ -493,9 +540,7 @@ export function UsagePage({ roster, actions, focusId }) {
   useEffect(() => {
     if (!costRoute) return
     if (costRouteKey !== costRoute.key) setCostRouteKey(costRoute.key)
-    setRateDraft(costRate
-      ? { currency: costRate.currency, input: costRate.input, cacheRead: costRate.cacheRead, cacheWrite: costRate.cacheWrite, output: costRate.output }
-      : { currency: '', input: '', cacheRead: '', cacheWrite: '', output: '' })
+    setRateDraft(rateDraftOf(costRate))
   }, [costRoute?.key, costRate?.id])
 
   const updateRate = async enabled => {
@@ -504,7 +549,7 @@ export function UsagePage({ roster, actions, focusId }) {
     setRateError('')
     setRateSaved(false)
     try {
-      await actions.usageRateSet({ provider: costRoute.provider, model: costRoute.model, ...rateDraft, ...(enabled ? {} : { enabled: false }) })
+      await actions.usageRateSet({ provider: costRoute.provider, model: costRoute.model, ...usageRatePayload(rateDraft), ...(enabled ? {} : { enabled: false }) })
       setRateSaved(enabled)
       setReload(value => value + 1)
     } catch (failure) {
@@ -669,7 +714,7 @@ export function UsagePage({ roster, actions, focusId }) {
             rest.map((entry, index) => ownerRow(entry, bots.length + index))),
           h(ListCard, { title: t('Models'), count: usedModels.length, index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)),
         h(Heat, { key: 'heat', view, keep, paint: 'var(--bt-accent)', index: 4 }),
-        h(CostsCard, { key: 'costs', entries: costEntries, by: costBy, onBy: setCostBy, view, route: costRoute, draft: rateDraft, onRoute: key => { setCostRouteKey(key); const selected = view.models.find(model => model.key === key); const rate = selected && view.rates.find(item => item.provider === selected.provider && item.model === selected.model); setRateDraft(rate ? { currency: rate.currency, input: rate.input, cacheRead: rate.cacheRead, cacheWrite: rate.cacheWrite, output: rate.output } : { currency: '', input: '', cacheRead: '', cacheWrite: '', output: '' }); setRateSaved(false) }, onDraft: value => { setRateDraft(value); setRateSaved(false) }, onSave: () => updateRate(true), onDisable: () => updateRate(false), busy: rateBusy, error: rateError, saved: rateSaved })),
+        h(CostsCard, { key: 'costs', entries: costEntries, by: costBy, onBy: setCostBy, view, route: costRoute, draft: rateDraft, onRoute: key => { setCostRouteKey(key); const selected = view.models.find(model => model.key === key); const rate = selected && view.rates.find(item => item.provider === selected.provider && item.model === selected.model); setRateDraft(rateDraftOf(rate)); setRateSaved(false) }, onDraft: value => { setRateDraft(value); setRateSaved(false) }, onSave: () => updateRate(true), onDisable: () => updateRate(false), busy: rateBusy, error: rateError, saved: rateSaved })),
     ]
   }
 
@@ -844,9 +889,13 @@ button.bt-us-row:hover{background:var(--bt-hover)}
 .bt-us-rate-editor>.bt-us-cost-note{margin:10px 0}
 .bt-us-rate-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:9px;margin-top:12px}
 .bt-us-rate-form label{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:11px;color:var(--bt-ink-3)}
-.bt-us-rate-form input,.bt-us-rate-form select{width:100%;height:32px;box-sizing:border-box;padding:0 9px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px}
+.bt-us-rate-form .bt-us-rate-wide{grid-column:1/-1}
+.bt-us-rate-form textarea{box-sizing:border-box;max-width:100%;padding:8px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px;resize:vertical}
+.bt-us-rate-form small{color:var(--bt-ink-3)}
+.bt-us-rate-form input,.bt-us-rate-form select,.bt-us-rate-form textarea{width:100%;height:32px;box-sizing:border-box;padding:0 9px;border:1px solid var(--bt-line-2);border-radius:8px;background:var(--bt-card);color:var(--bt-ink);font:inherit;font-size:12px}
 .bt-us-rate-actions{display:flex;align-items:end;gap:7px;flex-wrap:wrap;grid-column:1/-1}
 .bt-us-rate-actions button{min-height:32px;padding:0 11px;border:0;border-radius:8px;background:var(--bt-accent);color:var(--bt-on-accent,#fff);font:inherit;font-size:12px;cursor:pointer}
+.bt-us-rate-preset{grid-column:1/-1;margin-top:-4px}.bt-us-rate-preset button{background:var(--bt-hover);color:var(--bt-ink-2)}
 .bt-us-rate-actions button+button{background:var(--bt-hover);color:var(--bt-ink-2)}
 .bt-us-rate-actions button:disabled{opacity:.45;cursor:default}
 @keyframes bt-us-in{from{opacity:0;transform:translateY(6px)}}

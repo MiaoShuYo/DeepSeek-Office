@@ -198,7 +198,7 @@ export function summarizeCosts(view, range, by = 'agent') {
     }
     addCost(entity, row)
     const model = view.models[row.model]
-    const routeKey = [owner.key, model?.key ?? '', view.kinds[row.kind] ?? '', row.status, row.currency ?? '', row.rateId ?? ''].join('\n')
+    const routeKey = [owner.key, model?.key ?? '', view.kinds[row.kind] ?? '', row.status, row.currency ?? '', row.rateId ?? '', row.ratePeriod ?? 'unpriced', row.timeBasis ?? 'settlement-event'].join('\n')
     let route = entity.routesByKey.get(routeKey)
     if (route === undefined) {
       route = {
@@ -211,6 +211,8 @@ export function summarizeCosts(view, range, by = 'agent') {
         use: view.kinds[row.kind] ?? '',
         status: row.status,
         currency: row.currency ?? null,
+        ratePeriod: row.ratePeriod ?? 'unpriced',
+        timeBasis: row.timeBasis ?? 'settlement-event',
         ...blankCost(),
       }
       entity.routesByKey.set(routeKey, route)
