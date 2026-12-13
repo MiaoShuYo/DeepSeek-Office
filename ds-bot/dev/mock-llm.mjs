@@ -407,7 +407,16 @@ function decide(body) {
     const peer = /^Members: the user, ([^,\n]+?)(?:,| and you)/m.exec(userText)?.[1]?.replace(/ \(admin\)$/, '')
     const room = /^\[Group chat "([^"]+)"/.exec(userText)?.[1] ?? ''
     const leads = /^Members: .* and you \(admin\)\./m.test(userText)
+    const linkedTask = /\[Host task-board assignment for this group: (\{[^\r\n]*\})\./.exec(userText)
+    if (linkedTask && !leads && tools.has('task_board_start')) return [tool('task_board_start', JSON.parse(linkedTask[1]))]
     let ask
+    if (leads && userLine === 'User: MOCK: assign README check to Writer' && peer && tools.has('message_bot')) {
+      return [tool('message_bot', {
+        to: peer,
+        message: 'Check the README setup commands and report the documented steps.',
+        task: { taskKey: 'smoke-readme-setup', title: 'Check README setup commands', description: 'List the setup commands documented in the README.' },
+      })]
+    }
     if ((ask = /把\s*(\S+?)\s*拉进群/.exec(userLine))) return [tool('update_group', { group: room, add_members: [ask[1]] })]
     if ((ask = /把\s*(\S+?)\s*踢出群/.exec(userLine))) return [tool('update_group', { group: room, remove_members: [ask[1]] })]
     if ((ask = /群名改成\s*(\S+)/.exec(userLine))) return [tool('update_group', { group: room, name: ask[1] })]

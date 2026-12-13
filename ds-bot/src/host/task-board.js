@@ -266,6 +266,7 @@ export function installTaskBoard(rt) {
       if (!card) throw new Error('Task not found in this group')
       if (card.stage === 'Done' || card.automation?.workStatus === 'done') throw new Error('A completed task cannot be resumed')
     }
+    if (card && canonical(card.title) !== canonical(title)) throw new Error('The task title does not match this card')
     if (card?.automation?.workStatus === 'done') return structuredClone(card)
     const previous = active.get(sessionId)
     const turn = rt.liveOf?.(sessionId)?.turn
@@ -307,6 +308,74 @@ export function installTaskBoard(rt) {
       cards.push(card)
     }
     active.set(sessionId, { roomId: room.id, cardId: card.id, seq, turn, runId: card.automation.runId })
+    await rt.save()
+    return structuredClone(card)
+  }
+
+  const prepareDelegation = async (exec, input, targetBotId) => {
+    writeCheck()
+    const { room, owner, round } = roomFor(exec)
+    if (!room.members.includes(targetBotId)) throw new Error('The delegated Bot must be a member of this group')
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+      || Object.keys(input).some(key => !['taskKey', 'title', 'description'].includes(key))) {
+      throw new Error('A group task delegation needs taskKey, title and optional description')
+    }
+    const taskKey = canonical(input.taskKey ?? '')
+    const title = stripControls(input.title ?? '').trim().slice(0, 160)
+    const description = stripControls(input.description ?? '').trim().slice(0, 4000)
+    if (!taskKey || taskKey.length > 80) throw new Error('Task delegation needs a stable taskKey of 1 to 80 characters')
+    if (!title) throw new Error('Task delegation needs a title')
+    const seq = Number(round.startSeq)
+    if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('The active group round has no stable request sequence')
+    const cards = cardsFor(room)
+    const card = cards.find(item => item.automation?.references?.some(ref => ref.seq === seq && ref.taskKey === taskKey))
+    if (card) {
+      if (canonical(card.title) !== canonical(title)) throw new Error('This taskKey is already used for a different task in the current group request')
+      const delegation = card.automation?.delegation
+      if (!delegation || delegation.taskKey !== taskKey) throw new Error('This taskKey is already linked to a task started directly')
+      if (delegation.botId !== targetBotId) throw new Error('This taskKey is already delegated to another Bot in this group request')
+      if (delegation.status === 'sent') return { card: structuredClone(card), alreadySent: true }
+      if (delegation.status === 'sending') throw new Error('This group task dispatch has an unknown outcome; check the group before retrying')
+      if (delegation.status !== 'failed') throw new Error('This group task cannot be dispatched in its current state')
+      delegation.status = 'sending'
+      delegation.updatedAt = now()
+      delete delegation.error
+    } else {
+      const timestamp = now()
+      const bot = rt.botOf?.(targetBotId)
+      const newCard = {
+        id: randomUUID(), title, description,
+        owner: bot?.name ?? '', labels: [], due: '', stage: 'Input list', sessionId: '',
+        createdAt: timestamp, updatedAt: timestamp,
+        automation: {
+          workStatus: 'claimed', startedBy: owner.botId, responsibleBotId: targetBotId,
+          references: [{ seq, taskKey }], requiresReview: true, evidence: '',
+          lastSuccess: null, lastFailure: null, statusAt: timestamp,
+          delegation: { botId: targetBotId, taskKey, status: 'sending', updatedAt: timestamp },
+        },
+      }
+      cards.push(newCard)
+      await rt.save()
+      return { card: structuredClone(newCard), alreadySent: false }
+    }
+    card.updatedAt = now()
+    await rt.save()
+    return { card: structuredClone(card), alreadySent: false }
+  }
+
+  const finishDelegation = async (exec, cardId, targetBotId, error) => {
+    writeCheck()
+    const { room } = roomFor(exec)
+    const card = cardsFor(room).find(item => item.id === cardId)
+    const delegation = card?.automation?.delegation
+    if (!delegation || delegation.botId !== targetBotId || delegation.status !== 'sending') {
+      throw new Error('This group task dispatch changed before it could be recorded')
+    }
+    delegation.status = error ? 'failed' : 'sent'
+    delegation.updatedAt = now()
+    if (error) delegation.error = safeError(error)
+    else delete delegation.error
+    card.updatedAt = now()
     await rt.save()
     return structuredClone(card)
   }
@@ -437,6 +506,8 @@ export function installTaskBoard(rt) {
       return updateRoom(room, input, { agent: true, owner, sessionId })
     },
     start: taskStart,
+    prepareDelegation,
+    finishDelegation,
     listForBrowser: async roomId => listRoom(browserRoom(roomId)),
     createForBrowser: async (roomId, input) => createRoom(browserRoom(roomId), input),
     contextForRoom, noteToolCall, noteToolResult, turnEnd,

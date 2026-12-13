@@ -168,6 +168,47 @@ test('message_bot from a group to one of its members calls it there, as "@Name" 
   await settle(() => first() !== undefined)
   assert.deepEqual(kinds(first()), [['message', 'Chief'], ['message', 'Chief'], ['message', 'Writer']])
   assert.deepEqual([host.agentOf('b').calls, host.agentOf('gc').calls], [[], []])
+  assert.deepEqual((await host.call('task-board-list', { roomId: 'r1' })).value, [])
+})
+
+test('an explicit group task delegation creates one linked card before dispatch and the receiver resumes it', async (t) => {
+  const host = await start(t)
+  const work = host.round('delegated-work', host.say('Please check the README setup commands.'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  const args = {
+    to: 'Writer',
+    message: 'Check the README setup commands and report what you find.',
+    task: { taskKey: 'readme-commands', title: 'Check README setup commands', description: 'Check the documented setup commands and report evidence.' },
+  }
+  const sent = await host.tool('message_bot', args, 'ga')
+  assert.match(sent, /card/)
+  const cards = (await host.call('task-board-list', { roomId: 'r1' })).value
+  assert.equal(cards.length, 1)
+  const card = cards[0]
+  assert.equal(card.stage, 'Input list')
+  assert.equal(card.owner, 'Writer')
+  assert.equal(card.automation.responsibleBotId, 'b')
+  assert.equal(card.automation.delegation.botId, 'b')
+  assert.equal(card.automation.delegation.status, 'sent')
+
+  const repeated = await host.tool('message_bot', args, 'ga')
+  assert.match(repeated, /already.*card/i)
+  assert.equal((await host.call('task-board-list', { roomId: 'r1' })).value.length, 1)
+  host.finish('ga', 'I assigned the README check to Writer.')
+
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  assert.match(text(host.agentOf('gb').calls[0]), new RegExp(card.id))
+  assert.match(text(host.agentOf('gb').calls[0]), /readme-commands/)
+  host.begin('gb')
+  const resumed = JSON.parse(await host.tool('task_board_start', {
+    taskKey: 'readme-commands', title: card.title, cardId: card.id,
+  }, 'gb'))
+  assert.equal(resumed.id, card.id)
+  assert.equal(resumed.automation.responsibleBotId, 'b')
+  assert.equal((await host.call('task-board-list', { roomId: 'r1' })).value.length, 1)
+  host.finish('gb', 'I checked the setup commands.')
+  await settle(() => work() !== undefined)
 })
 
 test('message_bot from a member the round moved on from calls the other member in a round of its own', async (t) => {
@@ -198,6 +239,14 @@ test('message_bot from a group does not reach a Bot outside it', async (t) => {
   await assert.rejects(host.tool('message_bot', { to: 'Tester', message: '帮忙测一下' }, 'gb'),
     { message: 'Not sent: Tester is not in "Ops", and work for this group stays in it. Ask the user to add Tester to the group.' })
   assert.deepEqual([host.agentOf('c').calls, host.agentOf('r1').calls], [[], []])
+  await assert.rejects(host.tool('message_bot', {
+    to: 'Tester', message: 'Check setup.', task: { taskKey: 'outside-room', title: 'Inspect setup' },
+  }, 'ga'), /Not sent: Tester is not in "Ops"/)
+  assert.deepEqual((await host.call('task-board-list', { roomId: 'r1' })).value, [])
+  await assert.rejects(host.tool('message_bot', {
+    to: 'Writer', message: 'Check setup.', task: { taskKey: 'private', title: 'Inspect setup' },
+  }, 'a'), /structured task-board assignments are available only when delegating to a member from its current group/)
+  assert.deepEqual((await host.call('task-board-list', { roomId: 'r1' })).value, [])
 })
 
 test('a Bot a post called by name gets no message_bot in that turn', async (t) => {
@@ -644,6 +693,8 @@ test('ordinary chat stays off the board; group Agent delivery is reviewed and re
   await settle(() => host.agentOf('ga').calls.length > gaCalls)
   const prompt = text(host.begin('ga'))
   assert.match(prompt, /For a clear request to do work or produce a deliverable, call task_board_start before starting/)
+  assert.match(prompt, /When you explicitly delegate concrete work.*include its optional task object/)
+  assert.match(prompt, /host-issued task-board assignment.*do not create a second card/)
   assert.match(prompt, /the user does not need to mention the board/)
   assert.match(prompt, /successful tool result.*never changes the card stage/)
   assert.match(prompt, /analysis-complete/)

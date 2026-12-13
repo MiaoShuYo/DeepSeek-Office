@@ -49,7 +49,7 @@ export function install(rt) {
 
   ctx.tools.register(defineTool({
     name: 'task_board_start',
-    description: 'File one card in Input list for a clear task assigned in the current group round, even when the user does not mention the board. Reuse taskKey for a retry or same-round handoff; pass cardId only when clearly continuing that exact open task.',
+    description: 'File or resume one card in Input list for a clear task assigned in the current group round, even when the user does not mention the board. If a group assignment message contains a host-issued task-board assignment, pass its exact taskKey, title, and cardId to resume the card already linked before dispatch. Reuse taskKey for a retry or same-round handoff; pass cardId only when clearly continuing that exact open task.',
     parameters: {
       taskKey: { type: 'string', required: true, description: 'A short stable key for this one task; reuse it on retry or handoff of the same group request.' },
       title: { type: 'string', required: true },
@@ -149,14 +149,34 @@ export function install(rt) {
 
   // Work for a group stays in it: from a group Session, message_bot calls a member there
   // exactly as an "@Name" line would, and never reaches a Bot outside the group.
-  const callInGroup = async (exec, room, sender, target, message) => {
+  const callInGroup = async (exec, room, sender, target, message, task) => {
     if (!room.members.includes(target.id)) {
       const add = rt.isMain(sender.id) || rt.isAdminOf(room, sender.id) ? ', or add it yourself with update_group first' : ''
       refuse(`Not sent: ${target.name} is not in "${room.name}", and work for this group stays in it. Ask the user to add ${target.name} to the group${add}.`)
     }
     const call = `@${target.name}`
-    await rt.roomStepText(exec.agent.id, rt.live.get(exec.agent.id)?.info, message.startsWith(call) ? message : `${call} ${message}`, false)
-    return `Called ${target.name} in "${room.name}" with your message, as writing "${call}" there does: it works on it in the group, and you answer its result there. Nothing went to its own chat.`
+    if (task === undefined) {
+      await rt.roomStepText(exec.agent.id, rt.live.get(exec.agent.id)?.info, message.startsWith(call) ? message : `${call} ${message}`, false)
+      return `Called ${target.name} in "${room.name}" with your message, as writing "${call}" there does: it works on it in the group, and you answer its result there. Nothing went to its own chat.`
+    }
+    let prepared
+    try {
+      prepared = await taskBoard.prepareDelegation(exec, task, target.id)
+    } catch (error) {
+      refuse(`Not sent: ${error?.message ?? error}`)
+    }
+    if (prepared.alreadySent) return `Already dispatched ${target.name}'s assignment in "${room.name}" on task board card ${prepared.card.id}; no second message was sent.`
+    const delegation = prepared.card.automation.delegation
+    const link = JSON.stringify({ taskKey: delegation.taskKey, title: prepared.card.title, cardId: prepared.card.id })
+    const linkedMessage = `${message}\n\n[Host task-board assignment for this group: ${link}. Before analysis, call task_board_start with these exact taskKey, title, and cardId values. Continue this same task on this card.]`
+    try {
+      await rt.roomStepText(exec.agent.id, rt.live.get(exec.agent.id)?.info, message.startsWith(call) ? `${linkedMessage}` : `${call} ${linkedMessage}`, false)
+    } catch (error) {
+      await taskBoard.finishDelegation(exec, prepared.card.id, target.id, error).catch(() => {})
+      throw error
+    }
+    await taskBoard.finishDelegation(exec, prepared.card.id, target.id)
+    return `Called ${target.name} in "${room.name}" with the assigned work and linked it to group task board card ${prepared.card.id}. Nothing went to its own chat.`
   }
 
   // The Bots each Session's post_to_group called by name in its current turn, so that
@@ -166,10 +186,15 @@ export function install(rt) {
 
   ctx.tools.register(defineTool({
     name: 'message_bot',
-    description: 'Send a message to another Bot on the team. If that Bot is working, it reads your message at its next step and can change course, then answers once that work is done; if it is idle, it starts on it right away. Its reply arrives later as a new message to you; with reply_to "user" it answers the user in its own chat instead. In a group chat it reaches only members of that group, as writing "@Name" there does.',
+    description: 'Send a message to another Bot on the team. If that Bot is working, it reads your message at its next step and can change course, then answers once that work is done; if it is idle, it starts on it right away. Its reply arrives later as a new message to you; with reply_to "user" it answers the user in its own chat instead. In a group chat it reaches only members of that group, as writing "@Name" there does. For one concrete work assignment to a group member, include task with a stable taskKey, concise title and optional description; the host creates one card in this group and adds its cardId to the message before dispatch. Do not include task for questions, discussion, status checks, notices or ordinary @ chat. task is group-only.',
     parameters: {
       to: { type: 'string', required: true, description: 'Exact Bot name from list_bots' },
       message: { type: 'string', required: true, description: 'Self-contained message; the other Bot cannot see this conversation' },
+      task: { type: 'object', description: 'Optional structured assignment for concrete work explicitly delegated to a member in the current group only. Omit for questions, discussion, notices, status checks and ordinary @ chat.', properties: {
+        taskKey: { type: 'string', required: true, description: 'A short stable key; reuse it for retry or handoff of this same group request.' },
+        title: { type: 'string', required: true, description: 'Concise title for the group task card.' },
+        description: { type: 'string', description: 'Optional short scope or expected deliverable.' },
+      }, additionalProperties: false },
       reply_to: {
         type: 'string',
         enum: ['me', 'user'],
@@ -192,7 +217,8 @@ export function install(rt) {
       if (String(args.message ?? '').trim() === '') return 'Write a message to send.'
       const text = absoluteLinks(String(args.message), rt.sessionFolder?.(exec.agent?.session ?? exec.agent))
       const room = rt.roomOf(rt.groupOwners.get(exec.agent?.id)?.roomId)
-      if (room !== undefined) return callInGroup(exec, room, sender, target, text.trim())
+      if (room !== undefined) return callInGroup(exec, room, sender, target, text.trim(), args.task)
+      if (args.task !== undefined) refuse('Not sent: structured task-board assignments are available only when delegating to a member from its current group.')
       const posted = calledInPosts.get(exec.agent?.id)
       const postedIn = posted !== undefined && posted.turn === turnOf(exec) ? posted.calls.get(target.id) : undefined
       if (postedIn !== undefined) refuse(`Not sent: you called ${target.name} in "${postedIn}" in this turn, and it works on that there. Send each task one way only; to add to it, post in that group.`)
