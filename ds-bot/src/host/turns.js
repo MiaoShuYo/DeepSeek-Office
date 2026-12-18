@@ -64,6 +64,7 @@ export function install(rt) {
       ...(info?.work ? { work: info.work } : {}),
       ...(keeps && info.audience ? { audience: info.audience } : {}),
       ...(keeps && info.askedBy ? { askedBy: info.askedBy } : {}),
+      ...(keeps && Number.isSafeInteger(info.boardRequestSeq) ? { boardRequestSeq: info.boardRequestSeq } : {}),
       ...(keeps && info.senderRoomId ? { fromRoomId: info.senderRoomId } : {}),
       note: 'your tool call did not run',
       retried: true,

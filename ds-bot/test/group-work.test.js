@@ -916,3 +916,31 @@ test('a structured recipient cannot unlock work by claiming a different same-gro
   host.finish('gb', 'I have started the audit.')
   await settle(() => round() !== undefined)
 })
+
+test('a real group scheduler moves on while the live Agent can still submit and then start another existing card', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = await start(t)
+  const another = (await host.call('task-board-create', { roomId: 'r1', card: { title: 'Check the second file' } })).value
+  const first = host.round('late-board', host.say('@Writer review setup instructions.'))
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  const trigger = host.begin('gb').source
+  assert.ok(Number.isSafeInteger(trigger.boardRequestSeq))
+  const card = JSON.parse(await host.tool('task_board_start', { taskKey: 'setup-late', title: 'Review setup instructions' }, 'gb'))
+  for (const phaseAction of ['analysis-started', 'analysis-complete', 'implementation-started', 'testing-started']) {
+    await host.tool('task_board_update', { id: card.id, phaseAction, phaseEvidence: 'Verified explicit stage transition for this task.' }, 'gb')
+  }
+  host.emit('gb', 'tool/call', { callId: 'verify-late', name: 'read', arguments: '{}' })
+  t.mock.timers.tick(ROOM_WORK_GRACE_MS)
+  await settle(() => first() !== undefined)
+  assert.ok(first().replies.some(reply => reply.kind === 'working'))
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'verify-late', isError: false } })
+  const submitted = JSON.parse(await host.tool('task_board_update', { id: card.id, workStatus: 'needs-acceptance',
+    evidence: 'Verified the current file after entering Testing.', proofCallId: 'verify-late', delivery: { files: ['README.md'], tests: ['Read frozen file'] },
+  }, 'gb'))
+  assert.equal(submitted.stage, 'Awaiting acceptance')
+  const second = JSON.parse(await host.tool('task_board_start', { taskKey: 'second-file', title: another.title, cardId: another.id }, 'gb'))
+  assert.equal(second.id, another.id)
+  assert.notEqual(second.automation.runId, submitted.automation.runId)
+  host.finish('gb', 'Finished.')
+  await assert.rejects(host.tool('task_board_list', {}, 'gb'), /only during your turn/)
+})

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { TEAM_TOOLS } from './constants.js'
+import { SOURCE_KIND, TEAM_TOOLS } from './constants.js'
 
 export const TASK_STAGES = ['Input list', 'Analysis', 'Backlog', 'In progress', 'Testing', 'Awaiting acceptance', 'Ready to release', 'Done']
 export const TASK_WORK_STATUSES = ['claimed', 'in_progress', 'blocked', 'failed', 'needs-acceptance', 'returned', 'done']
@@ -94,9 +94,21 @@ export function installTaskBoard(rt) {
     const owner = rt.groupOwners.get(sessionId)
     const room = owner && rt.roomOf(owner.roomId)
     if (!room || !room.members.includes(owner.botId)) throw new Error('Task board is available only to an authorized group member')
+    const entry = rt.liveOf?.(sessionId)
+    const info = entry?.info
     const round = currentRound(room.id, owner.botId)
-    if (!round) throw new Error('Task board tools are available only during your turn in this group')
-    return { room, owner, sessionId, round }
+    // The round pointer can move to a different speaker while this delivery is
+    // running, waiting for approval, or replayed after a restart. Authenticate
+    // the active delivery, never the session id or the current speaker alone.
+    const liveGroup = entry?.turn !== undefined && info?.kind === SOURCE_KIND && info.role === 'room'
+      && info.roomId === room.id && typeof info.exchangeId === 'string' && room.sessions?.[owner.botId] === sessionId
+    const claimed = active.get(sessionId)
+    const legacySeq = claimed?.turn === entry?.turn && claimed?.roomId === room.id ? claimed.seq : undefined
+    const seq = liveGroup ? (info.boardRequestSeq ?? legacySeq
+      ?? (rt.roomWaiters?.get(info.exchangeId)?.sessionId === sessionId ? round?.startSeq : undefined))
+      : rt.live ? undefined : round?.startSeq
+    if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('Task board tools are available only during your turn in this group')
+    return { room, owner, sessionId, round: { startSeq: seq } }
   }
   const cardsFor = room => {
     const boards = rt.state.taskBoards ?? (rt.state.taskBoards = {})
@@ -148,7 +160,7 @@ export function installTaskBoard(rt) {
       if (card.automation?.workStatus === 'done') throw new Error('A reviewed task is read-only to Agents')
       if (Object.keys(input).some(key => !['id', 'phaseAction', 'phaseEvidence'].includes(key))) throw new Error('A task phase action cannot be combined with other updates')
       const run = active.get(sessionId)
-      if (!card.automation || run?.cardId !== card.id || run.runId !== card.automation.runId) throw new Error('Start this exact task with task_board_start before advancing its phase')
+      if (!card.automation || !run?.persisted || run.turn !== rt.liveOf?.(sessionId)?.turn || run.cardId !== card.id || run.runId !== card.automation.runId) throw new Error('Start this exact task with task_board_start before advancing its phase')
       const evidence = typeof input.phaseEvidence === 'string' ? input.phaseEvidence.trim().slice(0, 500) : ''
       if (evidence.length < 8) throw new Error('A task phase action needs specific evidence')
       const transition = PHASE_TRANSITIONS[input.phaseAction]
@@ -211,7 +223,9 @@ export function installTaskBoard(rt) {
         if (PROOF_STATUSES.has(status)) {
           const proof = status === 'failed' ? card.automation.lastFailure : card.automation.lastSuccess
           if (!proof || proof.callId !== proofCallId) throw new Error('Status ' + status + ' needs a matching real tool result call id')
-          if (!sessionId || proof.runId !== active.get(sessionId)?.runId || proof.runId !== card.automation.runId) {
+          const run = active.get(sessionId)
+          if (!sessionId || !run?.persisted || run.cardId !== card.id || run.turn !== rt.liveOf?.(sessionId)?.turn
+            || proof.runId !== run.runId || proof.runId !== card.automation.runId) {
             throw new Error('Status ' + status + ' needs a matching work-tool result from this Agent run')
           }
         }
@@ -288,7 +302,15 @@ export function installTaskBoard(rt) {
     const previous = active.get(sessionId)
     const turn = rt.liveOf?.(sessionId)?.turn
     if (previous && previous.turn === turn && card?.id !== previous.cardId) {
-      throw new Error('Finish or hand off the current card before starting another task in this Agent turn')
+      if (!cardId || card?.id !== cardId || input.switchFromCardId !== previous.cardId) {
+        throw new Error('Finish the current card, or explicitly switch to an existing card with switchFromCardId and cardId')
+      }
+      if ([...active].some(([id, run]) => id !== sessionId && run.cardId === card.id && run.runId === card.automation?.runId)) {
+        throw new Error('The destination card still has another active Agent run')
+      }
+      if (!previous.persisted || [...calls.values()].some(call => call.runId === previous.runId)) {
+        throw new Error('Wait for the tool calls on the current card to finish before switching')
+      }
     }
     if (card) {
       const automation = card.automation ?? { references: [], workStatus: 'claimed', lastSuccess: null, lastFailure: null }
@@ -336,7 +358,11 @@ export function installTaskBoard(rt) {
 
   const prepareDelegation = async (exec, input, targetBotId) => {
     writeCheck()
-    const { room, owner, round } = roomFor(exec)
+    const { room, owner, sessionId, round } = roomFor(exec)
+    if (rt.live && (currentRound(room.id, owner.botId)?.startSeq !== round.startSeq
+      || rt.roomWaiters?.get(rt.liveOf?.(sessionId)?.info?.exchangeId)?.sessionId !== sessionId)) {
+      throw new Error('Structured delegation requires the current scheduled group round; ask the group to open a new round')
+    }
     if (!room.members.includes(targetBotId)) throw new Error('The delegated Bot must be a member of this group')
     if (!input || typeof input !== 'object' || Array.isArray(input)
       || Object.keys(input).some(key => !['taskKey', 'title', 'description'].includes(key))) {

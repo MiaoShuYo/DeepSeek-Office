@@ -354,3 +354,25 @@ test('ordinary turn completion never marks work complete; a terminal turn error 
   assert.match(failed.automation.evidence, /SERVER 503/)
   assert.equal(failed.id === card.id, false)
 })
+
+test('switching existing cards is explicit, waits for unresolved calls and does not carry proof across runs', async () => {
+  const { board } = setup()
+  const exec = { agent: { id: 'group-session-a' } }
+  const first = await board.start(exec, { taskKey: 'one', title: 'First existing card' })
+  const second = await board.createForBrowser('room-a', { title: 'Second existing card' })
+  const args = { taskKey: 'two', title: second.title, cardId: second.id }
+  await assert.rejects(board.start(exec, args), /switchFromCardId/)
+  board.noteToolCall(exec.agent.id, 'first-read', 'read')
+  await assert.rejects(board.start(exec, { ...args, switchFromCardId: first.id }), /finish before switching/)
+  await board.noteToolResult(exec.agent.id, 'first-read', 'read', false)
+  const next = await board.start(exec, { ...args, switchFromCardId: first.id })
+  assert.equal(next.id, second.id)
+  assert.notEqual(next.automation.runId, first.automation.runId)
+  assert.equal(next.automation.lastSuccess, null)
+  const old = (await board.listForBrowser('room-a')).find(card => card.id === first.id)
+  assert.equal(old.stage, 'Analysis')
+  assert.equal(old.automation.lastSuccess.callId, 'first-read')
+  const resumed = await board.start(exec, { taskKey: 'one', title: first.title, cardId: first.id, switchFromCardId: second.id })
+  assert.notEqual(resumed.automation.runId, old.automation.runId)
+  assert.equal(resumed.automation.lastSuccess.runId, old.automation.runId)
+})

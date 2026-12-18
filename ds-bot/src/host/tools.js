@@ -49,12 +49,13 @@ export function install(rt) {
 
   ctx.tools.register(defineTool({
     name: 'task_board_start',
-    description: 'File or resume one card in Input list for a clear task assigned in the current group round, even when the user does not mention the board. If a group assignment message contains a host-issued task-board assignment, pass its exact taskKey, title, and cardId to resume the card already linked before dispatch. Reuse taskKey for a retry or same-round handoff; pass cardId only when clearly continuing that exact open task.',
+    description: 'File or resume one card in Input list for a clear task assigned in the current group round, even when the user does not mention the board. If a group assignment message contains a host-issued task-board assignment, pass its exact taskKey, title, and cardId to resume the card already linked before dispatch. Reuse taskKey for a retry or same-request handoff; pass cardId only when clearly continuing that exact open task. If the current card was not submitted and you need to safely switch to a different existing card, pass its cardId and the exact current card ID as switchFromCardId after all running tools settle. The old card is not completed; resume it later with fresh verification evidence.',
     parameters: {
       taskKey: { type: 'string', required: true, description: 'A short stable key for this one task; reuse it on retry or handoff of the same group request.' },
       title: { type: 'string', required: true },
       description: { type: 'string' },
       cardId: { type: 'string', description: 'An existing card id only when the group clearly asks to continue that task.' },
+      switchFromCardId: { type: 'string', description: 'Exact currently active card id when explicitly switching to a different existing card after its running tools settle. The previous card is not completed.' },
       owner: { type: 'string' },
       labels: { type: 'array', items: { type: 'string' } },
     },

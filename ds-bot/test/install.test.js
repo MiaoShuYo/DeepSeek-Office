@@ -166,6 +166,7 @@ test("browser API writes share cards with the registered Agent tools", async (t)
   const { ctx, call, stop, runtime } = start(team, { captureRuntime: true })
   t.after(stop)
   runtime.roomProgress.set('active-test-round', { roomId: 'team-a', speaking: 'b2', startSeq: 1 })
+  runtime.live.set('group-session-a', { turn: 1, info: { kind: 'bot', role: 'room', roomId: 'team-a', exchangeId: 'test-group-delivery', boardRequestSeq: 1 } })
   for (const name of ["task_board_list", "task_board_create", "task_board_update", "task_board_start"]) {
     assert.equal(typeof ctx.registeredTools.get(name)?.execute, "function", name + " is registered")
   }
@@ -178,6 +179,13 @@ test("browser API writes share cards with the registered Agent tools", async (t)
   const agentStart = ctx.registeredTools.get("task_board_start").execute
   const agentUpdate = ctx.registeredTools.get("task_board_update").execute
 
+  const active = runtime.live.get('group-session-a')
+  const groupInfo = active.info
+  active.info = { ...groupInfo, role: 'request' }
+  await assert.rejects(agentList({}, exec), /only during your turn/)
+  active.info = { ...groupInfo, roomId: 'different-room' }
+  await assert.rejects(agentList({}, exec), /only during your turn/)
+  active.info = groupInfo
   assert.equal(JSON.parse(await agentList({}, exec))[0].id, card.id)
   const started = JSON.parse(await agentStart({ taskKey: 'cross-path-task', title: 'Cross-path task', cardId: card.id }, exec))
   assert.equal(started.stage, 'Input list')
