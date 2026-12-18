@@ -528,7 +528,12 @@ html[data-windows-titlebar] .bt-side-collapse,html[data-platform=darwin] .bt-sid
 html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"])>[class*="_footArea"]{display:grid!important}
 [class*="_footArea"]>[class*="_footerActions"],[class*="_footArea"]>[class*="_footerActions"]>div{display:contents!important}
 [class*="_footArea"]>[class*="_footerActions"]>div>*{grid-column:1/-1}
+/* Newer DSH slots add display:contents item anchors. Grid placement must
+   target their rendered children, not the anchors (which have no grid box). */
+[class*="_footArea"]>[class*="_footerActions"]>[data-slot="sidebar.footer.action"]>[data-slot-item]{display:contents!important}
+[class*="_footArea"]>[class*="_footerActions"]>[data-slot="sidebar.footer.action"]>[data-slot-item]>*{grid-column:1/-1}
 [class*="_footArea"]>[class*="_footerActions"]>div>.bt-connect-wrap{grid-column:2;order:1}
+[class*="_footArea"]>[class*="_footerActions"]>[data-slot="sidebar.footer.action"]>[data-slot-item]>.bt-connect-wrap{grid-column:2;order:1}
 [class*="_footArea"]>[class*="_settingsArea"]{grid-column:1;order:1;width:auto!important}
 [class*="_footArea"] button[aria-label="Settings"]{width:auto!important;padding:0!important;background:none!important;border-radius:50%!important;height:auto!important}
 ${SKIN_FOOT}{display:flex!important;flex-direction:row!important;align-items:center!important;gap:9px!important}
