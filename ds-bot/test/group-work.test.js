@@ -106,7 +106,7 @@ async function start(t, room) {
     return { content: post.content, source: post.source }
   }
   await tool('list_bots', {}, 'a')
-  return { home, agentOf, emit, tool, call, begin, finish, round, say, takePost, hasTool: name => ctx.registeredTools.has(name) }
+  return { home, agentOf, emit, tool, call, begin, finish, round, say, takePost, hasTool: name => ctx.registeredTools.has(name), guard: (name, id, extra = {}) => ctx.guards.map(check => check({ name, agent: { id }, ...extra })).find(Boolean) }
 }
 
 const settle = async (check) => {
@@ -850,4 +850,45 @@ test('a group handoff reuses one task card and a real turn error records failure
   await settle(async () => (await host.call('task-board-list', { roomId: 'r1' })).value.some(card => card.id === failing.id && card.automation.workStatus === 'failed'))
   assert.match((await host.call('task-board-list', { roomId: 'r1' })).value.find(card => card.id === failing.id).automation.evidence, /MOCK_FAILURE/)
   await settle(() => failedRound() !== undefined)
+})
+
+test('unmarked Agent assignment cannot execute native or PTC work before filing its own current card', async (t) => {
+  const host = await start(t)
+  const round = host.round('unmarked', host.say('Delegate the setup review to Writer.'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  assert.equal(host.guard('read', 'ga'), undefined, 'a direct user request is unaffected')
+  host.finish('ga', '@Writer, review README.md and write an audit report.')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  const message = host.begin('gb')
+  assert.equal(message.source.askedBy, 'a')
+  assert.deepEqual((await host.call('task-board-list', { roomId: 'r1' })).value, [])
+  assert.match(host.guard('read', 'gb'), /task_board_start/)
+  assert.match(host.guard('pwsh', 'gb', { rootCallId: 'ptc-root', parent: {} }), /task_board_start/)
+  assert.equal(host.guard('read_group_chat', 'gb'), undefined)
+  assert.equal(host.guard('task_board_start', 'gb'), undefined)
+  const card = JSON.parse(await host.tool('task_board_start', { taskKey: 'readme-audit', title: 'Review README and write an audit report' }, 'gb'))
+  assert.equal(card.stage, 'Input list')
+  assert.equal(host.guard('read', 'gb'), undefined)
+  host.emit('gb', 'tool/call', { callId: 'read-readme', name: 'read', arguments: '{}' })
+  host.emit('gb', 'tool/result', { message: { toolCallId: 'read-readme', isError: false } })
+  const cards = (await host.call('task-board-list', { roomId: 'r1' })).value
+  assert.equal(cards.length, 1)
+  assert.equal(cards[0].stage, 'Analysis')
+  host.finish('gb', 'I have recorded the analysis.')
+  await settle(() => round() !== undefined)
+})
+
+test('ordinary unmarked Agent @ still allows a conversational reply without a card', async (t) => {
+  const host = await start(t)
+  const round = host.round('chat-only', host.say('Discuss a name.'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  host.finish('ga', '@Writer what do you think of the name North?')
+  await settle(() => host.agentOf('gb').calls.length === 1)
+  host.begin('gb')
+  assert.equal(host.guard('read_group_chat', 'gb'), undefined)
+  host.finish('gb', 'North is an easy name to remember.')
+  await settle(() => round() !== undefined)
+  assert.deepEqual((await host.call('task-board-list', { roomId: 'r1' })).value, [])
 })

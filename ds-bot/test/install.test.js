@@ -60,6 +60,7 @@ test('apply registers listeners, tools, and effects in a fixed order', (t) => {
     'tool post_to_group',
     'tool ask_user',
     'tools guard',
+    'tools guard',
     'on agent/created',
     'on session/event',
     'tool list_capabilities',

@@ -644,6 +644,19 @@ export function install(rt) {
   ctx.tools.guard(exec => (exec.name === BLOCKING_QUESTION_TOOL && rt.isBotSession(exec.agent?.id)
     ? `Bots cannot use ${BLOCKING_QUESTION_TOOL}. Ask with ask_user in your own chat, or ask in your reply.`
     : undefined))
+  // Agent-origin calls may arrive as a raw @, a tool message, or after a
+  // restart. Trust the host's trigger, not wording in a model response.
+  const preflightTools = new Set(['task_board_start', 'task_board_list', 'read_group_chat', 'read_own_chat', 'list_bots', 'run_code'])
+  ctx.tools.guard(exec => {
+    const id = exec.agent?.id
+    const owner = rt.groupOwners.get(id)
+    const { info } = rt.live.get(id) ?? {}
+    if (!owner || info?.role !== 'room' || info.roomId !== owner.roomId || !info.askedBy) return undefined
+    // run_code is the PTC transport. Each native subcall passes this guard
+    // separately with the same Agent identity; it cannot authorize a child.
+    if (preflightTools.has(exec.name) || taskBoard.hasActiveRun(id)) return undefined
+    return 'Group work not started: this Agent-origin assignment must be linked to a card via task_board_start before using work tools. For ordinary discussion, answer directly from group context; do not invent a task.'
+  })
   // Creation waits for this listener, so the Agent's first step already lacks the tool.
   ctx.on('agent/created', async ({ agent }) => {
     try {

@@ -307,8 +307,13 @@ export function installTaskBoard(rt) {
       }
       cards.push(card)
     }
-    active.set(sessionId, { roomId: room.id, cardId: card.id, seq, turn, runId: card.automation.runId })
-    await rt.save()
+    const activeRun = { roomId: room.id, cardId: card.id, seq, turn, runId: card.automation.runId, persisted: false }
+    active.set(sessionId, activeRun)
+    try { await rt.save() } catch (error) {
+      if (active.get(sessionId) === activeRun) active.delete(sessionId)
+      throw error
+    }
+    activeRun.persisted = true
     return structuredClone(card)
   }
 
@@ -522,6 +527,14 @@ export function installTaskBoard(rt) {
     finishDelegation,
     listForBrowser: async roomId => listRoom(browserRoom(roomId)),
     createForBrowser: async (roomId, input) => createRoom(browserRoom(roomId), input),
+    hasActiveRun(sessionId) {
+      const run = active.get(sessionId)
+      const entry = rt.liveOf?.(sessionId)
+      const card = run && activeCard(sessionId)
+      return Boolean(run?.persisted && entry?.turn !== undefined && entry.turn === run.turn
+        && card?.automation?.runId === run.runId
+        && ['claimed', 'in_progress'].includes(card.automation.workStatus))
+    },
     contextForRoom, noteToolCall, noteToolResult, turnEnd,
   }
   browserReviewers.set(rt, Object.freeze({
