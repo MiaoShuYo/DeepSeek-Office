@@ -108,6 +108,9 @@ test('a group turn cut off by a restart is picked up once, and the group is told
   const home = freshHome(t)
   const first = await start(home)
   await openRoomTurn(t, first)
+  const originalRequest = first.agentOf('gb').calls[0].source.boardRequestSeq
+  assert.ok(Number.isSafeInteger(originalRequest))
+  const initial = JSON.parse(await first.tool('task_board_start', { taskKey: 'frozen-file', title: 'Verify the frozen file' }, 'gb'))
   void first.askApproval('gb')
   await settle(() => inflight(home).gb?.approval !== undefined)
   assert.deepEqual([inflight(home).gb.botId, inflight(home).gb.roomId, inflight(home).gb.trigger.role], ['b', 'r1', 'room'])
@@ -119,6 +122,7 @@ test('a group turn cut off by a restart is picked up once, and the group is told
   const post = second.agentOf('r1').calls[0]
   assert.deepEqual([post.source.role, post.source.resumed, post.source.quiet, post.source.senderSessionId], ['post', true, true, 'b'])
   const resumed = second.agentOf('gb').calls[0]
+  assert.equal(resumed.source.boardRequestSeq, originalRequest)
   assert.deepEqual([resumed.source.role, resumed.source.resumed, resumed.source.roomId], ['room', true, 'r1'])
   assert.match(text(resumed), /^\[Group chat "Ops" · picking up after a restart\]/)
   assert.match(text(resumed), /approval to run pwsh \(escalate sandbox\)/)
@@ -133,6 +137,10 @@ test('a group turn cut off by a restart is picked up once, and the group is told
 
   // Cut off again while picking it up: the group hears it, and the turn stays stopped.
   run(second, 'gb', 2, resumed)
+  const continued = JSON.parse(await second.tool('task_board_start', { taskKey: 'frozen-file', title: initial.title, cardId: initial.id }, 'gb'))
+  assert.equal(continued.id, initial.id)
+  assert.notEqual(continued.automation.runId, initial.automation.runId)
+  assert.deepEqual(continued.automation.references.map(ref => ref.seq), [originalRequest])
   await settle(() => inflight(home).gb?.resumed === true)
   await second.stop()
   const third = await start(home)
