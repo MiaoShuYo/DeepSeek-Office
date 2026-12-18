@@ -360,6 +360,8 @@ test('switching existing cards is explicit, waits for unresolved calls and does 
   const exec = { agent: { id: 'group-session-a' } }
   const first = await board.start(exec, { taskKey: 'one', title: 'First existing card' })
   const second = await board.createForBrowser('room-a', { title: 'Second existing card' })
+  const otherOwner = await board.createForBrowser('room-a', { title: 'Owned by another', owner: 'Tester' })
+  await assert.rejects(board.start(exec, { taskKey: 'other-owner', title: otherOwner.title, cardId: otherOwner.id, switchFromCardId: first.id }), /unowned card or one assigned/)
   const args = { taskKey: 'two', title: second.title, cardId: second.id }
   await assert.rejects(board.start(exec, args), /switchFromCardId/)
   board.noteToolCall(exec.agent.id, 'first-read', 'read')

@@ -305,6 +305,11 @@ export function installTaskBoard(rt) {
       if (!cardId || card?.id !== cardId || input.switchFromCardId !== previous.cardId) {
         throw new Error('Finish the current card, or explicitly switch to an existing card with switchFromCardId and cardId')
       }
+      const responsible = card.automation?.responsibleBotId
+      if (responsible ? responsible !== owner.botId
+        : card.owner && canonical(card.owner) !== canonical(rt.botOf?.(owner.botId)?.name ?? '')) {
+        throw new Error('Switch only to an unowned card or one assigned to this Agent')
+      }
       if ([...active].some(([id, run]) => id !== sessionId && run.cardId === card.id && run.runId === card.automation?.runId)) {
         throw new Error('The destination card still has another active Agent run')
       }
