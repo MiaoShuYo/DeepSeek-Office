@@ -113,23 +113,26 @@ test('automatic task starts are group-scoped, idempotent in a handoff, and resum
   assert.equal(continued.automation.references.length, 2)
 })
 
-test('successful tool results record evidence only; explicit group phase actions advance one step without regressions', async () => {
+test('the first successful work result starts Analysis; later phases need explicit signals', async () => {
   const { board } = setup()
   const exec = { agent: { id: 'group-session-a' } }
   const card = await board.start(exec, { taskKey: 'explicit-phases', title: 'Implement the requested change' })
   assert.equal(card.stage, 'Input list')
   assert.equal(card.automation.workStatus, 'claimed')
+  board.noteToolCall(exec.agent.id, 'failed-read', 'read')
+  await board.noteToolResult(exec.agent.id, 'failed-read', 'read', true)
+  assert.equal((await board.listForBrowser('room-a'))[0].stage, 'Input list')
 
   board.noteToolCall(exec.agent.id, 'read-success', 'read')
   await board.noteToolResult(exec.agent.id, 'read-success', 'read', false)
   let current = (await board.listForBrowser('room-a'))[0]
-  assert.equal(current.stage, 'Input list')
+  assert.equal(current.stage, 'Analysis')
   assert.equal(current.automation.workStatus, 'claimed')
   assert.equal(current.automation.lastSuccess.callId, 'read-success')
   board.noteToolCall(exec.agent.id, 'powershell-inspection', 'pwsh')
   await board.noteToolResult(exec.agent.id, 'powershell-inspection', 'pwsh', false)
   const afterShell = (await board.listForBrowser('room-a'))[0]
-  assert.equal(afterShell.stage, 'Input list')
+  assert.equal(afterShell.stage, 'Analysis')
   assert.equal(afterShell.automation.lastSuccess.callId, 'powershell-inspection')
   await board.update(exec, { id: card.id, phaseAction: 'analysis-started', phaseEvidence: 'Starting analysis of the requested behavior.' })
 

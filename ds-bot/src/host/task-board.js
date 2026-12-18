@@ -403,6 +403,18 @@ export function installTaskBoard(rt) {
     if (isError) {
       card.automation.lastFailure = proof
     } else {
+      // The first successful work call on an explicitly claimed card confirms
+      // that work started, not that analysis finished or implementation began.
+      if (card.stage === 'Input list' && card.automation.workStatus === 'claimed') {
+        const at = proof.at
+        const evidence = 'The host observed the first successful work tool call on this claimed task.'
+        card.stage = 'Analysis'
+        card.automation.phase = 'analysis-started'
+        card.automation.phaseEvidence = evidence
+        card.automation.phaseHistory = [...(card.automation.phaseHistory ?? []), { action: 'analysis-started', from: 'Input list', to: 'Analysis', evidence, at }].slice(-20)
+        card.automation.evidence = evidence
+        card.automation.statusAt = at
+      }
       card.automation.lastSuccess = proof
     }
     card.updatedAt = now()

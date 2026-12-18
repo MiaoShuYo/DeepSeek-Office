@@ -696,7 +696,7 @@ test('ordinary chat stays off the board; group Agent delivery is reviewed and re
   assert.match(prompt, /When you explicitly delegate concrete work.*include its optional task object/)
   assert.match(prompt, /host-issued task-board assignment.*do not create a second card/)
   assert.match(prompt, /the user does not need to mention the board/)
-  assert.match(prompt, /successful tool result.*never changes the card stage/)
+  assert.match(prompt, /first successful work-tool result.*never advances beyond Analysis/)
   assert.match(prompt, /analysis-complete/)
   assert.match(prompt, /implementation-started/)
   assert.match(prompt, /Never mark a group task Done/)
@@ -713,7 +713,8 @@ test('ordinary chat stays off the board; group Agent delivery is reviewed and re
   host.emit('ga', 'tool/result', { message: { toolCallId: 'inspect-readme', isError: false } })
   await settle(async () => (await host.call('task-board-list', { roomId: 'r1' })).value[0]?.automation.lastSuccess?.callId === 'inspect-readme')
   let current = (await host.call('task-board-list', { roomId: 'r1' })).value[0]
-  assert.equal(current.stage, 'Input list')
+  assert.equal(current.stage, 'Analysis')
+  assert.equal(current.automation.phaseHistory.length, 1)
   assert.equal(current.automation.workStatus, 'claimed')
   await assert.rejects(host.tool('task_board_update', {
     id: card.id, phaseAction: 'implementation-started', phaseEvidence: 'Attempt to skip the analysis step.'
