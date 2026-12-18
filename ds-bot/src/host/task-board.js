@@ -256,6 +256,23 @@ export function installTaskBoard(rt) {
     const seq = Number(round.startSeq)
     if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('The active group round has no stable request sequence')
     const cards = cardsFor(room)
+    // The dispatch record was written by the host before it sent the message.
+    // Never treat prose, a pasted card id, or a same-group card as provenance.
+    const senderId = rt.liveOf?.(sessionId)?.info?.askedBy
+    const assignments = senderId ? cards.filter(card => {
+      const a = card.automation
+      const d = a?.delegation
+      return d?.botId === owner.botId && (d.senderId ?? a.startedBy) === senderId && d.status !== 'failed'
+        && a.references?.some(ref => ref.seq === seq && ref.taskKey === d.taskKey)
+    }) : []
+    if (assignments.length > 1) throw new Error('More than one linked task for this delivery; ask the sender to dispatch one at a time')
+    if (assignments.length === 1) {
+      const linked = assignments[0]
+      if (linked.id !== cardId || linked.automation.delegation.taskKey !== taskKey
+        || canonical(linked.title) !== canonical(title)) {
+        throw new Error('This delivery must start its exact host-linked card, taskKey and title')
+      }
+    }
     const ref = { seq, taskKey }
     const byRef = cards.find(card => card.automation?.references?.some(item => item.seq === seq && item.taskKey === taskKey))
     let card = byRef
@@ -334,10 +351,19 @@ export function installTaskBoard(rt) {
     if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('The active group round has no stable request sequence')
     const cards = cardsFor(room)
     const card = cards.find(item => item.automation?.references?.some(ref => ref.seq === seq && ref.taskKey === taskKey))
+    // A group round schedules one recipient turn for a sender. Do not attach
+    // two independent tasks to it or let the recipient choose the wrong card.
+    if (cards.some(item => {
+      const a = item.automation
+      const d = a?.delegation
+      return item !== card && d?.botId === targetBotId && (d.senderId ?? a.startedBy) === owner.botId && d.status !== 'failed'
+        && a.references?.some(ref => ref.seq === seq && ref.taskKey === d.taskKey)
+    })) throw new Error('This recipient already has a linked assignment from you in this round; send the next assignment in a new round')
     if (card) {
       if (canonical(card.title) !== canonical(title)) throw new Error('This taskKey is already used for a different task in the current group request')
       const delegation = card.automation?.delegation
       if (!delegation || delegation.taskKey !== taskKey) throw new Error('This taskKey is already linked to a task started directly')
+      if ((delegation.senderId ?? card.automation.startedBy) !== owner.botId) throw new Error('This taskKey was dispatched by a different group member')
       if (delegation.botId !== targetBotId) throw new Error('This taskKey is already delegated to another Bot in this group request')
       if (delegation.status === 'sent') return { card: structuredClone(card), alreadySent: true }
       if (delegation.status === 'sending') throw new Error('This group task dispatch has an unknown outcome; check the group before retrying')
@@ -356,7 +382,7 @@ export function installTaskBoard(rt) {
           workStatus: 'claimed', startedBy: owner.botId, responsibleBotId: targetBotId,
           references: [{ seq, taskKey }], requiresReview: true, evidence: '',
           lastSuccess: null, lastFailure: null, statusAt: timestamp,
-          delegation: { botId: targetBotId, taskKey, status: 'sending', updatedAt: timestamp },
+          delegation: { botId: targetBotId, senderId: owner.botId, taskKey, status: 'sending', updatedAt: timestamp },
         },
       }
       cards.push(newCard)
